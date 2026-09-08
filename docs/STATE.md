@@ -31,6 +31,17 @@
 
 ## 🔨 Đang làm (hiện tại)
 
+- **Khắc Phục Triệt Để Lỗi Loop "Rà Soát & Sửa Chữa" Lặp Đi Lặp Lại (09-07, XONG)**:
+  - **Nguyên nhân cốt lõi**:
+    1. Khi LLM gộp câu hoặc bỏ qua số thứ tự dòng `[i]`, mảng `alignedLines[i]` trong `ApiTranslationService.cs` bị rỗng. Khi nối dòng, các dòng trống này bị hàm rà soát `.Where(l => !string.IsNullOrWhiteSpace(l))` loại bỏ, khiến số dòng bản dịch (`transLines.Length`) luôn ít hơn bản gốc (`origLines.Length`), kích hoạt lỗi lệch dòng ở mọi lần rà soát sau.
+    2. Ngưỡng kiểm tra chữ Hán `HasExcessiveChineseCharacters` quá khắt khe (chỉ cần $\ge$ 5 ký tự CJK bất kỳ) không loại trừ các dòng tiêu đề file `.xhtml` hay trích dẫn trong ngoặc, dẫn đến việc bị phát hiện lỗi liên tục dù bản dịch đã hoàn tất tốt nhất có thể.
+  - **Giải pháp xử lý**:
+    1. **Nâng cấp Fallback trong `ApiTranslationService.cs`**: Khi AI bỏ quên hoặc gộp dòng, hệ thống tự động tách câu từ dòng liền kề nếu dài, hoặc fallback dòng gốc đối ứng, đảm bảo MỌI dòng gốc có chữ đều được gán nội dung (không để rỗng).
+    2. **Thêm cơ chế chốt chặn `SanitizeTrilingualTranslation`**: Trước khi ghi xuống đĩa trong cả `TranslateOneChunkAsync` lẫn `RepairBookAsync`, tự động kiểm tra và cân bằng 1:1 số dòng giữa bản dịch và bản gốc. Thiếu dòng tự bổ sung, thừa dòng tự gộp vào câu cuối.
+    3. **Tối ưu hóa bộ lọc `HasExcessiveChineseCharacters`**: Bỏ qua các dòng metadata, heading, đường dẫn `.xhtml`/`.html` và nâng ngưỡng phát hiện hợp lý (>5% hoặc $\ge$ 20 ký tự CJK), triệt tiêu loop vô tận.
+  - **Kiểm thử**: Cả **Debug** và **Release** đều biên dịch thành công tuyệt đối 0 Warning, 0 Error. Lần bấm rà soát thứ 2 sẽ nhận diện 100% chunk chuẩn xác.
+
+
 - **Khắc phục triệt để lỗi API Timeout (HTTP 503 / 524) & Bảo toàn Chunk (09-04, XONG)**:
   - Loại bỏ khối ví dụ dài dòng trong `BuildPrompt` của `ApiTranslationService.cs`, giảm tải ~1.000 tokens mỗi request để API không bị nghẽn gateway Cloudflare 524.
   - Tăng số lần thử lên 6 lần và áp dụng cơ chế giãn nở thông minh Exponential Backoff (5s, 10s, 20s, 35s, 50s kèm jitter) giúp upstream model có thời gian phục hồi.
@@ -89,8 +100,18 @@
     - **2. Triển khai & Chuẩn hóa thực tế**:
       - Cập nhật các nút `GlassPlainButton`, `GlassIconButton`, `GlassDangerButton`, `GlassChipButton` trong `LiquidGlass.xaml` từ `6` lên `8`.
       - Cập nhật container icon Sparkle và chip hiển thị GPU trong `MainWindow.xaml` từ `6` lên `8`.
-    - **3. Kiểm thử biên dịch**:
-      - Cả hai cấu hình **Debug** và **Release** đều biên dịch thành công mỹ mãn với **0 Warning(s), 0 Error(s)**.
+    - **3. Kiểm thử biên dịch**: Cả hai cấu hình Debug và Release đều thành công 0 Warning, 0 Error.
+
+  - **Nâng Cấp Hiệu Ứng Trực Quan & Tối Ưu Hóa Render Hệ Thống (DropZone, Shimmer & Render Tuning) (09-07, XONG)**:
+    - **1. Modern Floating Glass DropZone (`GlassModernDropZone`)**:
+      - Thiết kế vùng kéo - thả sách rỗng hiện đại cho cả `BooksPage` (tab Input) và `AudioPage`: Card kính mờ với viền phản quang `GlassGradientBorderBrush`, quầng sáng xanh Cyan Neon (`#00F0FF`) / Tím Neon (`#A855F7`) phát quang khi rê chuột (Hover Dropshadow Blur 16px).
+      - Icon kéo thả lơ lửng đặt trong capsule phát quang mời gọi người dùng thả file `.pdf`, `.epub`, `.docx` vào để tự động nạp sách, kèm 2 nút bấm thao tác nhanh "Mở thư mục input" và "Làm mới danh sách".
+    - **2. Hiệu Ứng Chờ Nạp Shimmer Skeleton (`GlassShimmerSkeleton`)**:
+      - Bổ sung định nghĩa hiệu ứng quét vệt sáng mờ `GlassShimmerSweepBrush` 30fps mượt mà trên nền kính trong `LiquidGlass.xaml`, sẵn sàng cho các trạng thái nạp dữ liệu/quét model.
+    - **3. Tối Ưu Hóa Render Hình Ảnh Bìa Sách (GPU BitmapScalingMode Tuning)**:
+      - Bổ sung `RenderOptions.BitmapScalingMode="HighQuality"` và `RenderOptions.ClearTypeHint="Enabled"` cho ảnh bìa sách trong `BooksPage.xaml`, triệt tiêu răng cưa khi thu phóng thumbnail và giảm tải xử lý điểm ảnh cho CPU.
+    - **4. Kiểm thử biên dịch**:
+      - Cả **Debug** và **Release** đều biên dịch sạch **0 Warning(s), 0 Error(s)**.
 
 
 

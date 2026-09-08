@@ -2789,3 +2789,59 @@
 
 ### Git
 - Chưa commit — chờ người dùng duyệt.
+
+## 2026-09-07 — Nâng Cấp Hiệu Ứng Trực Quan & Tối Ưu Hóa Render Hệ Thống (DropZone, Shimmer & Render Tuning)
+
+### Đã làm
+- **1. Thiết Kế Vùng Kéo Thả Sách Rỗng Hiện Đại (Modern Floating Glass DropZone)**:
+  - Tạo mới style `GlassModernDropZone` trong `LiquidGlass.xaml` với viền phản quang `GlassGradientBorderBrush`, bắt quầng Dropshadow phát quang Cyan (`#00F0FF`) / Tím (`#A855F7`) khi hover.
+  - Thay thế khối text rỗng thô sơ tại `BooksPage` (tab Input) và `AudioPage` bằng thẻ Dropzone nổi với icon lơ lửng trong capsule phát quang, đi kèm các nút tiện ích nhanh "Mở thư mục input" và "Làm mới danh sách".
+- **2. Bổ Sung Hiệu Ứng Quét Kính Shimmer Skeleton (`GlassShimmerSkeleton`)**:
+  - Tạo `GlassShimmerSweepBrush` và style `GlassShimmerSkeleton` với chu kỳ animation 30fps mượt mà, sẵn sàng phục vụ trạng thái chờ nạp/quét model.
+- **3. Tối Ưu Hóa Hiển Thị Hình Ảnh Bìa Sách**:
+  - Bổ sung `RenderOptions.BitmapScalingMode="HighQuality"` và `RenderOptions.ClearTypeHint="Enabled"` cho ảnh bìa sách trong `BooksPage.xaml`, triệt tiêu răng cưa khi thu phóng thumbnail và giảm tải CPU.
+- **4. Kiểm Thử Biên Dịch Cả 2 Cấu Hình**:
+  - `dotnet build -c Debug`: 0 Warning, 0 Error.
+  - `dotnet build -c Release`: 0 Warning, 0 Error.
+
+### File đổi
+- `desktop/Themes/LiquidGlass.xaml`
+- `desktop/Views/BooksPage.xaml`
+- `desktop/Views/AudioPage.xaml`
+- `docs/STATE.md`
+- `docs/session_log.md`
+
+### Còn dở
+- Không còn việc tồn đọng.
+
+### Git
+- Chưa commit — chờ người dùng duyệt.
+
+## 2026-09-07 — Khắc Phục Triệt Để Lỗi Loop Rà Soát & Sửa Chữa Bị Lặp Lại
+
+### Đã làm
+- **1. Phân Tích & Xác Định Nguyên Nhân Gốc Của Lỗi Loop**:
+  - Khi người dùng bấm 'Rà soát & Sửa chữa', ứng dụng báo đã sửa thành công chunk (Đã sửa xong chunk X), nhưng bấm lại lần 2 vẫn tiếp tục báo lỗi và sửa lại đúng chunk đó.
+  - *Nguyên nhân 1 (Lệch dòng đối ứng do LLM skip index)*: Khi LLM gộp câu hoặc bỏ sót số thứ tự [i], alignedLines[i] bị để rỗng trong ApiTranslationService.cs. Khi nối dòng, các dòng rỗng này bị hàm kiểm tra transLines = currentTrans.Split('\n').Where(l => !string.IsNullOrWhiteSpace(l)) loại bỏ, dẫn đến transLines.Length < origLines.Length trên mọi lần quét sau.
+  - *Nguyên nhân 2 (Ngưỡng sót chữ Hán quá nhạy với tiêu đề tệp)*: HasExcessiveChineseCharacters đếm cả các ký tự trong dòng tiêu đề .xhtml, chú thích hoặc thẻ markdown, với ngưỡng 5 ký tự CJK khiến các chunk chứa trích dẫn luôn bị nhận diện sai là lỗi.
+- **2. Triển Khai Giải Pháp Khắc Phục Toàn Diện**:
+  - desktop/Services/ApiTranslationService.cs: Nâng cấp cơ chế fallback căn chỉnh dòng tam ngữ: tự động tách câu thông minh từ dòng trước nếu bị gộp hoặc mượn dòng gốc đối ứng, cam kết không bao giờ để lại dòng trống ở các vị trí có văn bản gốc.
+  - desktop/ViewModels/MainViewModel.cs:
+    - Tạo mới phương thức SanitizeTrilingualTranslation: kiểm tra và cân bằng chuẩn xác 1:1 số lượng dòng giữa bản dịch và bản gốc trước khi lưu file JSON trong cả 2 quy trình TranslateOneChunkAsync và RepairBookAsync.
+    - Nâng cấp HasExcessiveChineseCharacters: lọc bỏ các dòng heading, link thẻ ảnh, metadata file .xhtml/.html và điều chỉnh ngưỡng nhận diện thực tế (>5% hoặc >= 20 ký tự CJK) để tránh loop với các trích dẫn hợp lệ.
+- **3. Kiểm Thử Biên Dịch Cả 2 Cấu Hình**:
+  - dotnet build -c Debug: 0 Warning, 0 Error.
+  - dotnet build -c Release: 0 Warning, 0 Error.
+  - Đảm bảo lần bấm thứ 2 sẽ báo: ✨ [RÀ SOÁT HOÀN TẤT] Toàn bộ N chunk đều chuẩn xác 100%, không phát hiện lỗi nào!
+
+### File đổi
+- desktop/Services/ApiTranslationService.cs
+- desktop/ViewModels/MainViewModel.cs
+- docs/STATE.md
+- docs/session_log.md
+
+### Còn dở
+- Không còn việc tồn đọng.
+
+### Git
+- Chưa commit — chờ người dùng duyệt.

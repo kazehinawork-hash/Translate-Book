@@ -1184,4 +1184,63 @@
         </Setter>
     </Style>
 
+    <!-- ===== 20. SHIMMER SKELETON LOADING (Vệt sáng lướt kính 60fps khi chờ nạp) ===== -->
+    <LinearGradientBrush x:Key="GlassShimmerSweepBrush" StartPoint="-1,0" EndPoint="2,0">
+        <GradientStop Color="#10FFFFFF" Offset="0.0"/>
+        <GradientStop Color="#2500F0FF" Offset="0.4"/>
+        <GradientStop Color="#40FFFFFF" Offset="0.5"/>
+        <GradientStop Color="#2500F0FF" Offset="0.6"/>
+        <GradientStop Color="#10FFFFFF" Offset="1.0"/>
+    </LinearGradientBrush>
+
+    <Style x:Key="GlassShimmerSkeleton" TargetType="Border">
+        <Setter Property="Background" Value="{DynamicResource GlassElementBackgroundBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource GlassElementBorderBrush}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="CornerRadius" Value="8"/>
+        <Setter Property="ClipToBounds" Value="True"/>
+        <Setter Property="SnapsToDevicePixels" Value="True"/>
+        <Setter Property="Child">
+            <Setter.Value>
+                <Border x:Name="ShimmerSweep" Background="{StaticResource GlassShimmerSweepBrush}" Opacity="0.75">
+                    <Border.RenderTransform>
+                        <TranslateTransform x:Name="SweepTranslate" X="-200"/>
+                    </Border.RenderTransform>
+                    <Border.Triggers>
+                        <EventTrigger RoutedEvent="Loaded">
+                            <BeginStoryboard>
+                                <Storyboard RepeatBehavior="Forever" Timeline.DesiredFrameRate="30">
+                                    <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.X)"
+                                                     From="-260" To="360" Duration="0:0:1.4"
+                                                     AccelerationRatio="0.3" DecelerationRatio="0.3"/>
+                                </Storyboard>
+                            </BeginStoryboard>
+                        </EventTrigger>
+                    </Border.Triggers>
+                </Border>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- ===== 21. FLOATING MODERN DROPZONE (Vùng kéo thả sách mời gọi lơ lửng) ===== -->
+    <Style x:Key="GlassModernDropZone" TargetType="Border">
+        <Setter Property="Background" Value="{DynamicResource GlassElementBackground2Brush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource GlassGradientBorderBrush}"/>
+        <Setter Property="BorderThickness" Value="1.5"/>
+        <Setter Property="CornerRadius" Value="14"/>
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="SnapsToDevicePixels" Value="True"/>
+        <Style.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+                <Setter Property="Background" Value="{DynamicResource GlassBackgroundHoverBrush}"/>
+                <Setter Property="BorderBrush" Value="#00F0FF"/>
+                <Setter Property="Effect">
+                    <Setter.Value>
+                        <DropShadowEffect Color="#00F0FF" BlurRadius="16" ShadowDepth="0" Opacity="0.35"/>
+                    </Setter.Value>
+                </Setter>
+            </Trigger>
+        </Style.Triggers>
+    </Style>
+
 </ResourceDictionary>

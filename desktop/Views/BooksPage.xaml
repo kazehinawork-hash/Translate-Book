@@ -118,9 +118,11 @@
                 <ScrollViewer x:Name="InputScrollViewer" VerticalScrollBarVisibility="Auto" Background="Transparent"
                               VirtualizingPanel.ScrollUnit="Pixel">
                     <StackPanel>
-                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,40">
-                            <StackPanel.Style>
-                                <Style TargetType="StackPanel">
+                        <!-- Vùng Kéo - Thả sách rỗng chuẩn Glass 3.0 hiện đại (Modern Floating DropZone) -->
+                        <Border HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,35"
+                                Width="520" Padding="32,28">
+                            <Border.Style>
+                                <Style TargetType="Border" BasedOn="{StaticResource GlassModernDropZone}">
                                     <Setter Property="Visibility" Value="Collapsed"/>
                                     <Style.Triggers>
                                         <DataTrigger Binding="{Binding InputBooks.Count}" Value="0">
@@ -128,19 +130,36 @@
                                         </DataTrigger>
                                     </Style.Triggers>
                                 </Style>
-                            </StackPanel.Style>
-                            <TextBlock Text="📚" FontSize="48" HorizontalAlignment="Center" Margin="0,0,0,12"/>
-                            <TextBlock Text="Chưa có sách nào để dịch."
-                                       Foreground="{DynamicResource TextFillColorPrimaryBrush}"
-                                       HorizontalAlignment="Center" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,8"/>
-                            <TextBlock Text="Copy file .pdf, .epub hoặc .docx vào thư mục input/ rồi bấm Làm mới."
-                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}"
-                                       HorizontalAlignment="Center" FontSize="14" Margin="0,0,0,16"/>
-                            <ui:Button Content="Mở thư mục input" Icon="{ui:SymbolIcon Folder24}"
-                                       HorizontalAlignment="Center" Padding="16,6" Cursor="Hand"
-                                       Style="{StaticResource InteractiveButton}"
-                                       Click="OpenInputFolder_Click"/>
-                        </StackPanel>
+                            </Border.Style>
+                            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <!-- Floating Icon Container phát quang Cyan -->
+                                <Border Width="68" Height="68" CornerRadius="34"
+                                        Background="#1500F0FF" BorderBrush="#4000F0FF" BorderThickness="1.5"
+                                        HorizontalAlignment="Center" Margin="0,0,0,16">
+                                    <Border.Effect>
+                                        <DropShadowEffect Color="#00F0FF" BlurRadius="18" ShadowDepth="0" Opacity="0.4"/>
+                                    </Border.Effect>
+                                    <ui:SymbolIcon Symbol="ArrowDownload24" FontSize="32"
+                                                   Foreground="#00F0FF" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                </Border>
+                                <TextBlock Text="Kéo &amp; Thả sách vào đây"
+                                           Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                                           HorizontalAlignment="Center" FontSize="19" FontWeight="Bold" Margin="0,0,0,8"/>
+                                <TextBlock Text="Thả file .epub, .pdf hoặc .docx vào đây để hệ thống tự động nạp sách"
+                                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                           HorizontalAlignment="Center" FontSize="13" Margin="0,0,0,18"/>
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                                    <ui:Button Content="Mở thư mục input" Icon="{ui:SymbolIcon Folder24}"
+                                               Padding="16,7" Cursor="Hand" Margin="0,0,8,0"
+                                               Style="{StaticResource InteractiveButton}"
+                                               Click="OpenInputFolder_Click"/>
+                                    <ui:Button Content="Làm mới danh sách" Icon="{ui:SymbolIcon ArrowSync24}"
+                                               Padding="16,7" Cursor="Hand"
+                                               Command="{Binding RefreshBooksCommand}"
+                                               Style="{StaticResource LiquidGlassButton}"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
                         <ItemsControl x:Name="InputItemsControl" ItemsSource="{Binding InputBooks}" Margin="4">
                         <ItemsControl.ItemsPanel>
                             <ItemsPanelTemplate>
@@ -472,7 +491,9 @@
                                                                 </Style.Triggers>
                                                             </Style>
                                                         </Border.Style>
-                                                        <Image Source="{Binding CoverPath}" Stretch="UniformToFill"/>
+                                                        <Image Source="{Binding CoverPath}" Stretch="UniformToFill"
+                                                               RenderOptions.BitmapScalingMode="HighQuality"
+                                                               RenderOptions.ClearTypeHint="Enabled"/>
                                                     </Border>
                                                 </Grid>
                                                 <StackPanel Grid.Column="1" Margin="10,0,8,0" VerticalAlignment="Center">

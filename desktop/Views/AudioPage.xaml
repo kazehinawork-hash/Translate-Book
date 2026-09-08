@@ -196,9 +196,11 @@
                 BorderBrush="{DynamicResource GlassElementBorderBrush}" BorderThickness="0.3,0.3,0.3,1"
                 CornerRadius="12" Padding="8" Margin="0,0,0,8">
             <Grid>
-                <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,40">
-                    <StackPanel.Style>
-                        <Style TargetType="StackPanel">
+                <!-- Vùng Trống Audiobook chuẩn Glass 3.0 hiện đại -->
+                <Border HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,35"
+                        Width="480" Padding="32,28">
+                    <Border.Style>
+                        <Style TargetType="Border" BasedOn="{StaticResource GlassModernDropZone}">
                             <Setter Property="Visibility" Value="Collapsed"/>
                             <Style.Triggers>
                                 <DataTrigger Binding="{Binding OutputBooks.Count}" Value="0">
@@ -206,15 +208,25 @@
                                 </DataTrigger>
                             </Style.Triggers>
                         </Style>
-                    </StackPanel.Style>
-                    <TextBlock Text="🎧" FontSize="48" HorizontalAlignment="Center" Margin="0,0,0,12"/>
-                    <TextBlock Text="Chưa có sách nào để tạo Audio."
-                               Foreground="{DynamicResource TextFillColorPrimaryBrush}"
-                               HorizontalAlignment="Center" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,8"/>
-                    <TextBlock Text="Hãy dịch sách tại tab Sách trước khi tạo Audiobook."
-                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"
-                               HorizontalAlignment="Center" FontSize="14"/>
-                </StackPanel>
+                    </Border.Style>
+                    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <Border Width="68" Height="68" CornerRadius="34"
+                                Background="#15A855F7" BorderBrush="#40A855F7" BorderThickness="1.5"
+                                HorizontalAlignment="Center" Margin="0,0,0,16">
+                            <Border.Effect>
+                                <DropShadowEffect Color="#A855F7" BlurRadius="18" ShadowDepth="0" Opacity="0.4"/>
+                            </Border.Effect>
+                            <ui:SymbolIcon Symbol="Headphones24" FontSize="32"
+                                           Foreground="#C084FC" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <TextBlock Text="Chưa có sách nào để tạo Audio"
+                                   Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                                   HorizontalAlignment="Center" FontSize="19" FontWeight="Bold" Margin="0,0,0,8"/>
+                        <TextBlock Text="Hãy dịch sách tại tab 'Sách' trước khi tạo Audiobook."
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                   HorizontalAlignment="Center" FontSize="13"/>
+                    </StackPanel>
+                </Border>
 
                 <ScrollViewer VerticalScrollBarVisibility="Auto" Background="Transparent"
                               VirtualizingPanel.ScrollUnit="Pixel">

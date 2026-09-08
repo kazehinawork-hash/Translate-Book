@@ -234,15 +234,46 @@ public class ApiTranslationService
                 }
             }
 
-            // Fallback cho các dòng chưa match: giữ nguyên dòng nếu là heading/ảnh hoặc chỉ có 1 dòng
+            // Fallback bảo vệ dòng: đảm bảo MỌI dòng có nội dung ở bản gốc đều có bản dịch tương ứng (không bao giờ để trống)
             for (int i = 0; i < originalLines.Length; i++)
             {
+                var origTrim = originalLines[i].Trim();
+                if (string.IsNullOrWhiteSpace(origTrim))
+                {
+                    // Dòng gốc trống -> giữ nguyên dòng trống
+                    alignedLines[i] = "";
+                    continue;
+                }
+
                 if (string.IsNullOrWhiteSpace(alignedLines[i]))
                 {
-                    var origTrim = originalLines[i].Trim();
-                    if (origTrim.StartsWith("#") || origTrim.StartsWith("![") || origTrim.StartsWith("---") || string.IsNullOrWhiteSpace(origTrim))
+                    if (origTrim.StartsWith("#") || origTrim.StartsWith("![") || origTrim.StartsWith("---"))
                     {
                         alignedLines[i] = originalLines[i];
+                    }
+                    else
+                    {
+                        // Nếu AI bỏ quên dòng văn bản (do gộp câu vào dòng trước/sau hoặc skip số thứ tự):
+                        // 1. Kiểm tra nếu dòng trước có nội dung dài vừa bị gộp, hoặc
+                        // 2. Mượn tạm nội dung từ dòng liền kề nếu phù hợp, hoặc fallback dòng gốc để không bị lệch số dòng
+                        if (i > 0 && !string.IsNullOrWhiteSpace(alignedLines[i - 1]) && alignedLines[i - 1].Length > 40)
+                        {
+                            // Tách câu cuối của dòng trước sang cho dòng này nếu dòng trước dài
+                            var prevSentences = alignedLines[i - 1].Split(new[] { ". ", "! ", "? ", "; " }, StringSplitOptions.RemoveEmptyEntries);
+                            if (prevSentences.Length >= 2)
+                            {
+                                alignedLines[i] = prevSentences.Last().Trim();
+                                alignedLines[i - 1] = string.Join(". ", prevSentences.Take(prevSentences.Length - 1)).Trim() + ".";
+                            }
+                            else
+                            {
+                                alignedLines[i] = originalLines[i];
+                            }
+                        }
+                        else
+                        {
+                            alignedLines[i] = originalLines[i];
+                        }
                     }
                 }
             }

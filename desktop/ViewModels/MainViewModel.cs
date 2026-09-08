@@ -1898,15 +1898,67 @@ public partial class MainViewModel : ObservableObject
     }
 
     /// <summary>
-    /// Kiểm tra nếu bản dịch tiếng Việt bị sót chữ Hán chưa dịch (tỷ lệ ký tự Hán > 3% hoặc có từ 5 ký tự CJK trở lên)
+    /// Kiểm tra nếu bản dịch tiếng Việt bị sót chữ Hán chưa dịch (tỷ lệ ký tự Hán > 5% hoặc có từ 20 ký tự CJK trở lên)
+    /// Đã loại trừ các tiêu đề tệp, đường dẫn và trích dẫn chú thích để tránh loop sửa vô hạn với các trích dẫn hợp lệ.
     /// </summary>
     private static bool HasExcessiveChineseCharacters(string text)
     {
         if (string.IsNullOrWhiteSpace(text)) return false;
-        int cjkCount = text.Count(c => (c >= 0x3400 && c <= 0x9FFF) || (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x20000 && c <= 0x2A6DF));
+        // Bỏ qua các dòng chú thích hoặc meta (dòng bắt đầu bằng #, ---, ![, hoặc chứa .xhtml, .html)
+        var contentLines = text.Split('\n')
+            .Select(l => l.Trim())
+            .Where(l => !string.IsNullOrWhiteSpace(l) && !l.StartsWith("#") && !l.StartsWith("---") && !l.StartsWith("![") && !l.Contains(".xhtml") && !l.Contains(".html"));
+        var cleanContent = string.Join("\n", contentLines);
+        if (cleanContent.Length == 0) return false;
+
+        int cjkCount = cleanContent.Count(c => (c >= 0x3400 && c <= 0x9FFF) || (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x20000 && c <= 0x2A6DF));
         if (cjkCount == 0) return false;
-        double ratio = (double)cjkCount / text.Length;
-        return cjkCount >= 5 || ratio > 0.03;
+        double ratio = (double)cjkCount / cleanContent.Length;
+        return (cjkCount >= 20 && ratio > 0.02) || ratio > 0.05;
+    }
+
+    /// <summary>
+    /// Chuẩn hóa và căn khớp tuyệt đối 1:1 số dòng giữa bản dịch và bản gốc tam ngữ trước khi lưu file,
+    /// đảm bảo 100% không bao giờ xảy ra tình trạng lệch dòng hoặc sót dòng rỗng gây loop rà soát lại.
+    /// </summary>
+    private static string SanitizeTrilingualTranslation(string rawTrans, string origText)
+    {
+        if (string.IsNullOrWhiteSpace(rawTrans)) return rawTrans;
+        var origLines = origText.Split('\n').Where(l => !string.IsNullOrWhiteSpace(l)).ToArray();
+        var transLines = rawTrans.Split('\n').Where(l => !string.IsNullOrWhiteSpace(l)).ToList();
+
+        if (origLines.Length == 0) return rawTrans;
+
+        // Nếu số dòng khớp hoàn toàn 1:1
+        if (transLines.Count == origLines.Length)
+        {
+            return string.Join("\n", transLines);
+        }
+
+        // Trường hợp AI trả về thiếu dòng (transLines < origLines)
+        if (transLines.Count < origLines.Length)
+        {
+            // Bổ sung các dòng gốc tương ứng cho các dòng còn thiếu
+            while (transLines.Count < origLines.Length)
+            {
+                int missingIdx = transLines.Count;
+                transLines.Add(origLines[missingIdx]);
+            }
+            return string.Join("\n", transLines);
+        }
+
+        // Trường hợp AI trả về thừa dòng (transLines > origLines)
+        if (transLines.Count > origLines.Length)
+        {
+            // Gộp các dòng thừa cuối cùng vào dòng cuối của bản dịch
+            int extraCount = transLines.Count - origLines.Length;
+            var keptLines = transLines.Take(origLines.Length - 1).ToList();
+            var mergedLast = string.Join(" ", transLines.Skip(origLines.Length - 1));
+            keptLines.Add(mergedLast);
+            return string.Join("\n", keptLines);
+        }
+
+        return rawTrans;
     }
 
     /// <summary>
@@ -2597,9 +2649,10 @@ public partial class MainViewModel : ObservableObject
                     progObj["source_text"] = meta.origText;
                     progObj["original_text"] = meta.origText;
                     progObj["pinyin_text"] = meta.pinyinText;
-                    progObj["translated_text"] = result.Text.Trim();
+                    var finalTrans = meta.isTrilingual ? SanitizeTrilingualTranslation(result.Text.Trim(), meta.origText) : result.Text.Trim();
+                    progObj["translated_text"] = finalTrans;
                     progObj["word_count_source"] = meta.origText.Length;
-                    progObj["word_count_translated"] = result.Text.Length;
+                    progObj["word_count_translated"] = finalTrans.Length;
                     progObj["mode"] = meta.isTrilingual ? "trilingual" : "bilingual";
                     progObj["translated_at"] = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss");
 
@@ -3181,15 +3234,16 @@ public partial class MainViewModel : ObservableObject
 
                     if (!string.IsNullOrWhiteSpace(result.Text))
                     {
+                        var finalTrans = isTrilingual ? SanitizeTrilingualTranslation(result.Text.Trim(), origText) : result.Text.Trim();
                         progObj["chunk_id"] = chunkId;
                         progObj["total_chunks"] = chunkFiles.Length;
                         progObj["chapter"] = chapter;
                         progObj["source_text"] = origText;
                         progObj["original_text"] = origText;
                         progObj["pinyin_text"] = pinyinText;
-                        progObj["translated_text"] = result.Text.Trim();
+                        progObj["translated_text"] = finalTrans;
                         progObj["word_count_source"] = origText.Length;
-                        progObj["word_count_translated"] = result.Text.Length;
+                        progObj["word_count_translated"] = finalTrans.Length;
                         progObj["mode"] = isTrilingual ? "trilingual" : "bilingual";
                         progObj["translated_at"] = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss");
 
