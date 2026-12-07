@@ -204,8 +204,11 @@ class TestHeadings:
         assert any('# Chapter' in h or '# 第' in h for h in headings if h)
 
     def test_chapter_separated(self):
-        text = "# Chap1\n\nBody text.\n\n# Chap2\n\nMore body."
-        chunks = chunk_smart(text, max_chars=2000, min_chars=100, lang='en')
+        # chunk_smart chỉ tách chunk mới tại heading khi chunk hiện tại >= min_chars
+        body1 = " ".join(["word"] * 25)
+        body2 = " ".join(["more"] * 25)
+        text = f"# Chap1\n\n{body1}.\n\n# Chap2\n\n{body2}."
+        chunks = chunk_smart(text, max_chars=2000, min_chars=20, lang='en')
         assert len(chunks) >= 2
 
     def test_heading_text_not_split(self):

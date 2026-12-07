@@ -13,6 +13,24 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = SCRIPT_DIR.parent.parent  # scripts/common/ → scripts/ → project root
 
+_REPO_ROOT_FOLDERS = frozenset({'working', 'output', 'core', 'glossary', 'input'})
+
+
+def resolve_project_path(path: Path | str) -> Path:
+    """Chuẩn hoá path CLI tương đối trỏ vào working/output/core/glossary/input về PROJECT_ROOT.
+
+    Ngăn việc tạo nhầm thư mục lạc như ``scripts/process/working/`` hay ``scripts/output/output/``
+    khi chạy script với CWD nằm trong thư mục con của ``scripts/``.
+    """
+    p = Path(path)
+    if p.is_absolute() or not p.parts:
+        return p
+    if p.parts[0] in _REPO_ROOT_FOLDERS:
+        cwd = Path.cwd().resolve()
+        if cwd == PROJECT_ROOT or (PROJECT_ROOT / 'scripts') in (cwd, *cwd.parents):
+            return PROJECT_ROOT / p
+    return p
+
 
 def setup_encoding() -> None:
     """Thiết lập UTF-8 cho stdout/stderr trên Windows.

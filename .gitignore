@@ -35,26 +35,14 @@ input/
 output/
 glossary/
 
-# Working — toàn bộ thư mục làm việc (venv, backup, sản phẩm trung gian) KHÔNG commit
+# Working — toàn bộ thư mục làm việc (extracted, chunks, progress, progress_audio, qa, profile, venv, tmp, archive) KHÔNG commit
 working/
-# Giữ các rule cũ (tường minh hơn, tránh sót)
-working/extracted/
-working/chunks/
-working/qa/
-# Riêng working/<slug>/ cấp con cũng loại (tránh sót)
-working/extracted/*
-working/chunks/*
-working/qa/*
-# Sản phẩm tích lũy (chunk đã dịch, progress, tiến độ audiobook) — KHÔNG commit
-working/progress/
-working/progress_audio/
+working/_archive/
 
-# Generated glossary prompts
-working/glossary_prompt*.txt
-# Thư mục working lạc (sinh khi path PROJECT_ROOT lệch)
-scripts/process/working/
-# venv audiobook (VieNeu-TTS)
-working/venv-vieneu/
+# Chặn thư mục làm việc/output tạo nhầm bên trong scripts/
+scripts/**/working/
+scripts/**/output/
+scripts/core/
 
 # Audio mẫu + reference voices dùng chung — KHÔNG commit (có thể có bản quyền)
 core/
@@ -92,6 +80,7 @@ minerU_cache/
 # Test files
 test_*
 !tests/test_*
+!tests/**/test_*
 !tests/test_epub_data/
 !tests/test_epub_data/*.md
 

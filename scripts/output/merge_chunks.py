@@ -61,6 +61,17 @@ def validate_chunk_coverage(chunks: list[tuple[int, dict]]) -> dict:
         cid for cid, data in chunk_map.items()
         if not data.get('translated_text', '').strip()
     )
+    # Phát hiện 2 chunk khác ID nhưng trùng source_text / original_text hoặc translated_text (>= 120 chars)
+    duplicate_source_pairs: list[tuple[int, int]] = []
+    seen_src: dict[str, int] = {}
+    for cid in sorted(chunk_map):
+        d = chunk_map[cid]
+        src = ' '.join((d.get('source_text') or d.get('original_text') or '').split())
+        if len(src) >= 120:
+            if src in seen_src:
+                duplicate_source_pairs.append((seen_src[src], cid))
+            else:
+                seen_src[src] = cid
     return {
         'total_chunks': total_chunks,
         'present_ids': sorted(set(ids)),
@@ -68,9 +79,21 @@ def validate_chunk_coverage(chunks: list[tuple[int, dict]]) -> dict:
         'empty_ids': empty_ids,
         'duplicate_ids': duplicate_ids,
         'invalid_ids': invalid_ids,
+        'duplicate_source_pairs': duplicate_source_pairs,
         'inconsistent_totals': sorted(total_values - {0, total_chunks}),
         'missing_all': sorted(set(missing_ids + empty_ids)),
     }
+
+
+def _find_line_overlap(prev_lines: list[str], cur_lines: list[str], min_chars: int = 120) -> int:
+    """Tìm số dòng đầu k >= 2 của `cur_lines` khớp y hệt k dòng cuối của `prev_lines` (>= min_chars)."""
+    max_k = min(len(prev_lines), len(cur_lines))
+    for k in range(max_k, 1, -1):
+        if prev_lines[-k:] == cur_lines[:k]:
+            joined = ' '.join(l.strip() for l in cur_lines[:k])
+            if len(joined) >= min_chars:
+                return k
+    return 0
 
 
 def merge_texts(
@@ -79,22 +102,66 @@ def merge_texts(
     fmt: str,
     allow_partial: bool,
     skip_missing: bool,
+    *,
+    dedup_overlap: bool = True,
 ) -> MergeResult:
-    """Gộp chunks thành 1 string, tự động chèn heading ## chapter.
+    """Gộp chunks thành 1 string, tự động chèn heading ## chapter và chống ghép trùng/gối đầu.
 
     Trả về dict với keys: segments, merged, merged_count, total_words_source,
-    total_words_translated.
+    total_words_translated, skipped_duplicate_chunks, trimmed_overlap_chunks.
     """
     segments: list[str] = []
     merged_count = 0
     total_words_source = 0
     total_words_translated = 0
     last_chapter: str | None = None
+    seen_sources: set[str] = set()
+    seen_trans: set[str] = set()
+    prev_trans_lines: list[str] = []
+    skipped_duplicate_chunks: list[int] = []
+    trimmed_overlap_chunks: list[int] = []
 
     for cid in range(total_chunks):
         if cid in chunk_map and chunk_map[cid].get('translated_text', '').strip():
             data = chunk_map[cid]
             chapter = (data.get('chapter') or '').strip()
+
+            raw_src_for_dedup = ' '.join((data.get('source_text') or data.get('original_text') or '').split())
+            raw_tr_for_dedup = ' '.join(data['translated_text'].split())
+            if dedup_overlap:
+                if (len(raw_src_for_dedup) >= 120 and raw_src_for_dedup in seen_sources) or (
+                    len(raw_tr_for_dedup) >= 120 and raw_tr_for_dedup in seen_trans
+                ):
+                    print(f'  ⚠️ Chunk {cid}: phát hiện trùng hoàn toàn nội dung với chunk trước — bỏ qua để tránh lặp')
+                    skipped_duplicate_chunks.append(cid)
+                    continue
+                if len(raw_src_for_dedup) >= 120:
+                    seen_sources.add(raw_src_for_dedup)
+                if len(raw_tr_for_dedup) >= 120:
+                    seen_trans.add(raw_tr_for_dedup)
+
+            orig = data.get('original_text', '').strip()
+            pin = data.get('pinyin_text', '').strip()
+            trans = data['translated_text'].strip()
+            orig_lines = [l for l in orig.splitlines() if l.strip()]
+            pin_lines = [l for l in pin.splitlines() if l.strip()]
+            trans_lines = [l for l in trans.splitlines() if l.strip()]
+
+            k_ov = 0
+            if dedup_overlap and prev_trans_lines:
+                k_ov = _find_line_overlap(prev_trans_lines, trans_lines, min_chars=120)
+                if k_ov > 0:
+                    print(f'  ⚠️ Chunk {cid}: cắt {k_ov} dòng gối đầu trùng với chunk trước')
+                    trimmed_overlap_chunks.append(cid)
+                    trans_lines = trans_lines[k_ov:]
+                    if orig_lines and len(orig_lines) >= k_ov:
+                        orig_lines = orig_lines[k_ov:]
+                    if pin_lines and len(pin_lines) >= k_ov:
+                        pin_lines = pin_lines[k_ov:]
+                    if not trans_lines:
+                        skipped_duplicate_chunks.append(cid)
+                        continue
+            prev_trans_lines = list(trans_lines)
 
             # Chèn page break nếu chapter thay đổi
             heading = ''
@@ -104,14 +171,6 @@ def merge_texts(
                 last_chapter = chapter
 
             if fmt == 'trilingual':
-                orig = data.get('original_text', '').strip()
-                pin = data.get('pinyin_text', '').strip()
-                trans = data['translated_text'].strip()
-
-                orig_lines = [l for l in orig.splitlines() if l.strip()]
-                pin_lines = [l for l in pin.splitlines() if l.strip()]
-                trans_lines = [l for l in trans.splitlines() if l.strip()]
-
                 max_lines = max(len(orig_lines), len(pin_lines), len(trans_lines))
                 if len(orig_lines) != len(pin_lines) or len(orig_lines) != len(trans_lines):
                     print(f'  \u26a0\ufe0f Chunk {cid}: line count mismatch (orig={len(orig_lines)}, pinyin={len(pin_lines)}, vi={len(trans_lines)}), padding to {max_lines}')
@@ -145,7 +204,7 @@ def merge_texts(
                 t = '\n\n'.join(block_parts)
                 t = heading + t
             else:
-                t = heading + data['translated_text'].strip()
+                t = heading + ('\n\n'.join(trans_lines) if k_ov > 0 else trans)
 
             segments.append(t)
             merged_count += 1
@@ -163,6 +222,8 @@ def merge_texts(
         'merged_count': merged_count,
         'total_words_source': total_words_source,
         'total_words_translated': total_words_translated,
+        'skipped_duplicate_chunks': skipped_duplicate_chunks,
+        'trimmed_overlap_chunks': trimmed_overlap_chunks,
     }
 
 
@@ -217,7 +278,8 @@ def main():
               file=sys.stderr)
         sys.exit(1)
 
-    output_dir = args.output_dir or (PROJECT_ROOT / 'output')
+    from _common import resolve_project_path as _resolve_pp
+    output_dir = _resolve_pp(args.output_dir) if args.output_dir else (PROJECT_ROOT / 'output')
     output_dir.mkdir(parents=True, exist_ok=True)
     suffix = "_trilingual" if args.format == 'trilingual' else "_translated"
     output_file = output_dir / f"{args.book_name}{suffix}.md"
@@ -267,6 +329,8 @@ def main():
         print(f"  Invalid files: {len(invalid)} ({', '.join(invalid[:5])}{'...' if len(invalid) > 5 else ''})")
     if validation['duplicate_ids']:
         print(f"  Duplicate chunk IDs: {', '.join(map(str, validation['duplicate_ids']))}")
+    if validation.get('duplicate_source_pairs'):
+        print(f"  ⚠️ Overlapping/duplicate source_text chunks (sẽ lọc khi merge): {validation['duplicate_source_pairs']}")
     if validation['inconsistent_totals']:
         print(f"  Inconsistent total_chunks values: {validation['inconsistent_totals']}")
     if validation['duplicate_ids'] or validation['inconsistent_totals']:

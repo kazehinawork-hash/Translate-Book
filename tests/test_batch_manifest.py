@@ -28,6 +28,8 @@ def test_manifest_groups_by_chapter_and_resumes(tmp_path):
     assert [b["chunk_ids"] for b in batches] == [[1], [2, 3]]
     claimed = claim_batch(progress / "batches", "agent-a")
     assert claimed["status"] == "claimed"
+    # verify_manifest kiểm tra file progress thực tế trên đĩa (tránh đánh dấu complete khống)
+    (progress / "chunk_001.json").write_text(json.dumps({"translated_text": "Đã dịch 1"}), encoding="utf-8")
     update_batch(progress / "batches", claimed["batch_id"], "complete")
     result = verify_manifest(progress / "batches", progress)
     assert result["duplicate_chunk_ids"] == []

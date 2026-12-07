@@ -154,6 +154,16 @@ def kiem_tra_dong_trong(text: str, nguong: int = 5) -> list[int]:
     return ket_qua
 
 
+def kiem_tra_khoi_lap(text: str, min_chars: int = 300) -> list[dict]:
+    """Phát hiện khối văn bản lặp dài (>= min_chars ký tự) trong raw.md bằng find_duplicate_passages."""
+    qa_dir = str(Path(__file__).resolve().parent.parent / 'qa')
+    if qa_dir not in sys.path:
+        sys.path.insert(0, qa_dir)
+    from find_duplicate_passages import find_duplicates_in_text
+
+    return find_duplicates_in_text(text, min_chars=min_chars, is_tamngu=False)
+
+
 def thong_ke(text: str) -> dict:
     """Thống kê cơ bản."""
     lines = text.splitlines()
@@ -187,6 +197,7 @@ def main():
     lap = kiem_tra_dong_lap(text)
     lap_ko_lien_tuc = kiem_tra_dong_lap_khong_lien_tuc(text, nguong=5)
     trong = kiem_tra_dong_trong(text)
+    khoi_lap = kiem_tra_khoi_lap(text, min_chars=300)
 
     # Tạo báo cáo
     bao_cao = []
@@ -258,6 +269,18 @@ def main():
         bao_cao.append("✅ Không có dòng trống quá nhiều")
     bao_cao.append("")
 
+    # Khối lặp dài (>= 300 ký tự)
+    bao_cao.append("## Khối lặp dài (>= 300 ký tự)")
+    if khoi_lap:
+        bao_cao.append(f"⚠️ Phát hiện **{len(khoi_lap)}** khối lặp dài ≥ 300 ký tự (cần kiểm tra trước khi dịch/audio):")
+        for idx_k, blk in enumerate(khoi_lap[:15], 1):
+            bao_cao.append(
+                f"- Khối #{idx_k}: {blk.get('norm_chars', 0):,} ký tự (`{blk.get('chapter1', '?')}` dòng {blk.get('line1_start', '?')} vs `{blk.get('chapter2', '?')}` dòng {blk.get('line2_start', '?')}, sim={blk.get('similarity', 1.0):.3f}) — \"{blk.get('head_excerpt', '')[:80]}...\""
+            )
+    else:
+        bao_cao.append("✅ Không phát hiện khối lặp dài >= 300 ký tự")
+    bao_cao.append("")
+
     # Encoding warning
     if encoding != 'utf-8' and encoding != 'utf-8-sig':
         bao_cao.append(f"## ⚠️ Cảnh báo encoding")
@@ -266,7 +289,7 @@ def main():
         bao_cao.append("")
 
     # Tổng kết
-    co_loi = bool(mojibake or lap or lap_ko_lien_tuc or (encoding not in ('utf-8', 'utf-8-sig')))
+    co_loi = bool(mojibake or lap or lap_ko_lien_tuc or khoi_lap or (encoding not in ('utf-8', 'utf-8-sig')))
     if co_loi:
         bao_cao.append("## ❌ Tổng kết: CÓ LỖI - cần sửa trước khi dịch")
     else:
@@ -293,6 +316,7 @@ def main():
         print(f"Mojibake: {len(mojibake)} chỗ")
         print(f"Dòng lặp liên tiếp: {len(lap)} chỗ")
         print(f"Dòng lặp không liên tiếp: {len(lap_ko_lien_tuc)} dòng")
+        print(f"Khối lặp >= 300 ký tự: {len(khoi_lap)} khối")
         print(f"Dòng trống ≥ 5: {len(trong)} chỗ")
         print(f"Encoding: {encoding}")
         print("CÓ LỖI" if co_loi else "OK")

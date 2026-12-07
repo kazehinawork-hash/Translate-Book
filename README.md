@@ -80,42 +80,42 @@ python scripts/pipeline/run_pipeline.py --input "input/sach.pdf" --book "Ten Sac
 **Workflow tổng quan:**
 
 ```
-Bước 1: Extract   → scripts/extract/mineru_extract.py (PDF/DOCX/ảnh) hoặc scripts/extract/epub_extract.py (EPUB)
+Bước 1: Extract   → scripts/extract/mineru_extract.py (PDF/ảnh) hoặc scripts/extract/epub_extract.py (EPUB, khử lặp mức câu + chốt an toàn)
 Bước 2: Chunk     → scripts/process/chunk_text.py (smart chunking, JSON output)
-Bước 3: Gen Glossary → scripts/process/generate_glossary.py (tạo prompt → Agent tạo CSV)
-Bước 4: Translate → Agent đọc batch manifest + glossary → ghi từng chunk vào working/progress/
-Bước 5: QA        → scripts/qa/glossary_qa.py (kiểm tra nhất quán thuật ngữ và alignment)
-Bước 6: Merge     → scripts/output/merge_chunks.py (gộp → output/books/<slug>/final/)
-Bước 7: EPUB      → scripts/output/make_epub.py (tự động, dùng pandoc → output/books/<slug>/trilingual.epub)
-Bước 8: Audiobook → scripts/audiobook/manage_voice.py (clone giọng) + scripts/audiobook/audiobook_long.py (→ MP3)
+Bước 3: Glossary  → scripts/process/generate_glossary.py → hợp nhất vào glossary/master.csv qua merge_glossary.py
+Bước 4: Translate → Agent đọc batch manifest + master glossary → ghi từng chunk vào working/progress/
+Bước 5: QA        → scripts/qa/glossary_qa.py & scripts/qa/find_duplicate_passages.py (chặn lặp >= 300 ký tự)
+Bước 6: Merge     → scripts/output/merge_chunks.py (gộp + chặn trùng/gối đầu → output/books/<tên-sách>/final/)
+Bước 7: EPUB      → scripts/output/make_epub.py (xử lý qua file tạm, pandoc → 1 file <tên-sách>.epub duy nhất)
+Bước 8: Audiobook → scripts/audiobook/manage_voice.py + audiobook_long.py (VieNeu 3.8.6 GPU + sidecar) + asr_check.py (ASR QA)
 
 Khi dịch bằng AI Agent, `batch_manifest.py` tạo batch 2–4 chunk theo chương tại `working/progress/<slug>/batches/`. Agent claim batch riêng, chạy `batch_qa.py`, rồi ghi từng progress JSON trước khi đánh dấu hoàn tất. Audiobook lưu checkpoint nguyên tử, fingerprint cả `vi.md` và chỉ dùng lại cache WAV khi fingerprint text/voice/tham số khớp. Sau khi tạo audio, chạy `audio_qa.py` để kiểm tra đủ chapter và chất lượng file.
 ```
 
 ---
 
-## 🎧 Tạo Audiobook (VieNeu-TTS v3 Turbo)
+## 🎧 Tạo Audiobook (VieNeu-TTS v3 Turbo 3.8.6)
 
-Sau khi có bản dịch thuần Việt `output/books/<slug>/final/vi.md`, có thể tạo audiobook bằng giọng clone:
+Sau khi có bản dịch thuần Việt `output/books/<tên-sách-gốc>/final/vi.md`, có thể tạo audiobook bằng giọng clone:
 
-```bash
-# 1. Clone giọng từ audiobook mẫu (cần 3-8s reference audio sạch)
-python scripts/audiobook/manage_voice.py extract --name my_voice --source "<file.mp3>" --auto
-python scripts/audiobook/manage_voice.py list                    # xem các giọng đã có
-python scripts/audiobook/manage_voice.py set-active --name my_voice
+```powershell
+# 1. Clone giọng từ audiobook mẫu (3-8s sạch sau trim; hỗ trợ --separate Demucs & --auto-best)
+working\venv-vieneu\Scripts\python.exe scripts\audiobook\manage_voice.py extract --name my_voice --source "<file.mp3>" --auto --separate
+working\venv-vieneu\Scripts\python.exe scripts\audiobook\manage_voice.py set-active --name my_voice
 
-# 2. Tạo audio toàn cuốn (auto-detect chương, resume dở chừng, tự động ra MP3)
-python scripts/audiobook/audiobook_long.py --slug <slug> --first   # thử 1 chương
-python scripts/audiobook/audiobook_long.py --slug <slug>          # toàn cuốn
+# 2. Tạo audio trên GPU (CUDA graph 3.8.6, mặc định --batch-size 32, xuất kèm sidecar chXX.chunks.json)
+working\venv-vieneu\Scripts\python.exe scripts\audiobook\audiobook_long.py --slug <slug> --first
+working\venv-vieneu\Scripts\python.exe scripts\audiobook\audiobook_long.py --slug <slug> --gpu --batch-size 32 --music-auto --music-volume 0.15 --temperature 0.3 --top-k 10
+
+# 3. Kiểm tra chất lượng bằng Whisper ASR QA + xác nhận cục bộ (không sửa MP3 gốc)
+working\venv-vieneu\Scripts\python.exe scripts\audiobook\asr_check.py --slug <slug> --scan --gpu
+working\venv-vieneu\Scripts\python.exe scripts\audiobook\asr_check.py --confirm-all --gpu
 ```
 
-**Yêu cầu**: venv riêng `working/venv-vieneu/` (Python 3.11, `pip install vieneu`).
+- **Môi trường audio**: `working/venv-vieneu/` (Python 3.11, `vieneu 3.8.6`, CUDA PyTorch, `sea-g2p`, `demucs`, `faster-whisper`).
+- **Tính năng chính**: Hỗ trợ `phoneme_dict` mức âm vị (`working/profile/<slug>-pronunciation.json`), `ab_pronounce.py` thử phát âm, cache enrollment gắn `vieneu_version`, sidecar `chXX.chunks.json` để ASR QA đối chiếu từng đoạn (`text_mismatch`, `text_changed`, `alignment_collapse`, `scan_artifact`).
 
-**Quy trình**: Đọc `final/vi.md` → `detect_chapters` theo heading → làm sạch markdown → smart chunk ≤240 chữ (giữ câu, paragraph-aware) → `tts.infer(chunk, voice, style="doc_truyen")` từng đoạn → checkpoint/resume theo chương + chunk → join + silence + normalize → WAV 48kHz → tự chuyển MP3 128kbps (kèm metadata title/album).
-
-**Tham số**: chạy CPU/ONNX, RTF ~0.4 (nhanh hơn real-time 2.5x), không cần GPU; 14 giọng preset + voice cloning.
-
-Xem chi tiết trong **[AGENTS.md](./AGENTS.md)** (Bước 11).
+Xem hướng dẫn đầy đủ trong **[AGENTS.md](./AGENTS.md)** (Bước 11).
 
 ---
 
@@ -152,32 +152,36 @@ Mỗi cuốn gồm bản dịch Markdown (`output/books/<slug>/final/`), EPUB (t
 
 ```
 Translate Book\
-├── input\              # File gốc PDF/EPUB (KHÔNG commit - bản quyền)
-├── output\             # Sản phẩm dịch + audiobook (KHÔNG commit - giữ local/Drive)
-│   └── books\<slug>\   # final\ (vi.md, tamngu.md), trilingual.epub, images\, audiobook\
-├── working\
-│   ├── extracted\      # Markdown gốc sau extract (KHÔNG commit)
-│   ├── chunks\         # Chunk JSON (KHÔNG commit)
-│   ├── progress\       # Chunk đã dịch (KHÔNG commit - sản phẩm)
-│   ├── progress_audio\ # Tiến độ + cache audiobook (KHÔNG commit)
-│   ├── qa\             # Báo cáo QA (KHÔNG commit)
-│   └── venv-vieneu\    # venv VieNeu-TTS (KHÔNG commit)
-├── glossary\           # Glossary cuốn + thể loại (KHÔNG commit - sản phẩm)
-├── core\               # Audio mẫu + reference voices (KHÔNG commit - bản quyền)
-├── desktop\            # App desktop C# WPF (CÓ commit - code)
-├── scripts\            # Python scripts (CÓ commit - code)
-├── prompts\            # Prompt mẫu cho Agent dịch
-├── docs\               # Trí nhớ phiên (CÓ commit)
-│   ├── STATE.md        # Trạng thái sống — agent đọc/ghi mỗi phiên
-│   └── session_log.md  # Nhật ký phiên (append-only)
-├── .commandcode\        # Cấu hình Command Code (agent, command, taste, permissions) (CÓ commit)
-├── .opencode\           # Cấu hình opencode cũ (command, agent) (CÓ commit)
+├── input\                    # Sách gốc PDF/EPUB (chua-lam\, da-dich\, da-audio\ — KHÔNG commit)
+├── output\
+│   ├── books\<tên-sách>\     # final\ (vi.md, tamngu.md, raw.md), <tên-sách>.epub, images\, audiobook\
+│   └── samples\              # Mẫu nghe / benchmark / A-B phát âm (KHÔNG commit)
+├── working\                  # Dữ liệu trung gian (KHÔNG commit)
+│   ├── extracted\            # Markdown trích từ PDF/EPUB
+│   ├── chunks\               # Chunk JSON
+│   ├── profile\              # Hồ sơ văn chương & từ điển phát âm per-book
+│   ├── progress\             # Chunk đã dịch + batches
+│   ├── progress_audio\       # Tiến độ & chunk cache audiobook
+│   ├── qa\                   # Báo cáo QA bản dịch & duplicate_passages.md
+│   ├── qa_audio\             # Báo cáo ASR QA (_all_books.md, chXX.json)
+│   ├── voices_cache\         # Cache speaker embedding VieNeu 3.8.6
+│   ├── tmp\                  # File nháp / thử nghiệm tạm thời
+│   ├── _archive\             # Lưu trữ file cũ khi dọn workspace (kèm MANIFEST.md)
+│   ├── venv-vieneu\          # venv audiobook (VieNeu 3.8.6)
+│   └── venv-ocr\             # venv OCR (nếu dùng)
+├── glossary\                 # master.csv trung tâm (KHÔNG commit)
+├── core\                     # Audio mẫu, nhạc nền, reference voices (KHÔNG commit)
+├── desktop\                  # App desktop C# WPF (CÓ commit)
+├── scripts\                  # Python scripts + tidy_workspace.py (CÓ commit)
+├── tests\                    # Unit & integration tests (CÓ commit)
+├── docs\                     # STATE.md + session_log.md (CÓ commit)
+├── .commandcode\             # Lệnh /dich, /audio, /start, /done (CÓ commit)
 ├── .gitignore
 ├── README.md
-└── AGENTS.md
+└── AGENTS.md                 # Quy ước & quy trình chi tiết cho Agent
 ```
 
-> **Chính sách git**: repo chỉ chứa **code** (`scripts/`, `desktop/`, `.opencode/`, config, docs). Toàn bộ sản phẩm (bản dịch, glossary, audiobook, EPUB, progress) **không commit** — giữ local/OneDrive/Drive.
+> **Chính sách git & dọn dẹp**: Repo chỉ lưu **code** (`scripts/`, `tests/`, `desktop/`, `docs/`, config). File nháp chỉ đặt trong `working/tmp/`; định kỳ chạy `.venv\Scripts\python.exe scripts\tidy_workspace.py --plan` để gom vào `working/_archive/`. Chi tiết xem **[AGENTS.md](./AGENTS.md)**.
 
 ---
 
@@ -217,7 +221,12 @@ Pipeline tự động chuyển sang `.epub` (có cấu trúc HTML + CSS riêng c
 | **generate_glossary.py** | Tạo prompt để Agent sinh glossary CSV | Không gọi API |
 | **translate_helper.py** | Hỗ trợ Agent dịch (interactive/prepare/save/status/next/auto-commit) | Interactive mode tự động lặp |
 | **batch_manifest.py** | Điều phối batch Agent, claim/complete/fail/verify chunk | Ngăn trùng/sót khi dịch theo batch |
-| **merge_chunks.py** | Gộp chunk đã dịch → file hoàn chỉnh | Có validation thiếu/trùng/tổng chunk |
+| **epub_extract.py** | Trích xuất EPUB sang Markdown | Lọc lặp mức câu `>= 300` ký tự giữ câu mới, chốt an toàn rollback |
+| **merge_chunks.py** | Gộp chunk đã dịch → file hoàn chỉnh | Tự chặn chunk trùng/gối đầu, kiểm coverage |
+| **find_duplicate_passages.py** | Kiểm lặp dài trước EPUB/Audio | Rà khối lặp `>= 300` ký tự trong `final/{vi,tamngu}.md` |
+| **make_epub.py** | Đóng gói `.md` → `.epub` (pandoc) | Xử lý trên bộ nhớ + file tạm, không sửa file đầu vào |
+| **asr_check.py** | Kiểm thử ASR audiobook (`faster-whisper`) | Dùng sidecar `chXX.chunks.json`, `--scan` + `--confirm-all` |
+| **tidy_workspace.py** | Dọn gọn workspace có `--plan`/`--apply`/`--restore` | Lưu trữ vào `working/_archive/` kèm `MANIFEST.md` |
 | **run_pipeline.py** | Orchestrator chính (--from-step/--to-step/--auto) | Script chạy toàn bộ pipeline tự động |
 | **pandoc** | Chuyển .md → .epub với CSS tùy chỉnh | Cài từ https://pandoc.org/installing.html |
 | **VieNeu-TTS v3 Turbo** | Tạo audiobook — clone giọng từ reference audio | CPU/ONNX, 48kHz, 14 giọng preset, voice cloning 3-8s |
