@@ -1,3 +1,8 @@
+import hashlib
+import re
+import shutil
+import subprocess
+import sys
 import pytest
 from pathlib import Path
 
@@ -46,3 +51,60 @@ class TestEpub:
         has_nav = any(item.get_type() == 9 and 'nav' in item.get_name()
                       for item in book.get_items())
         assert has_nav, 'No table of contents (nav) found'
+
+
+def test_clean_markdown_for_epub_preserves_div_balance():
+    from make_epub import clean_markdown_for_epub
+
+    sample = (
+        '<div class="tri-block">\n'
+        '<p class="src-zh">xml version="1.0"</p>\n'
+        '<p class="pinyin">x</p>\n'
+        '<p class="vi">x</p>\n'
+        '</div>\n\n'
+        '## [1] text00001.html\n\n'
+        '<div class="tri-block">\n'
+        '<p class="src-zh">## Chương 1</p>\n'
+        '<p class="pinyin">Dì yī zhāng</p>\n'
+        '<p class="vi">\n## Chương 1\n</p>\n'
+        '</div>\n\n'
+        '<div class="tri-block">\n'
+        '<p class="src-zh">你好。</p>\n'
+        '<p class="pinyin">Nǐ hǎo.</p>\n'
+        '<p class="vi">Xin chào.</p>\n'
+        '</div>\n\n'
+        '<div class="bi-block">\n'
+        '<p class="src-en">Hello world.</p>\n'
+        '<p class="vi">Xin chào thế giới.</p>\n'
+        '</div>\n'
+    )
+    cleaned = clean_markdown_for_epub(sample)
+    open_divs = len(re.findall(r'<div\b[^>]*>', cleaned, re.IGNORECASE))
+    close_divs = len(re.findall(r'</div>', cleaned, re.IGNORECASE))
+    assert open_divs == close_divs
+    assert open_divs == 2  # tri-block thường + bi-block giữ nguyên cân bằng
+    assert '<div class="bi-block">' in cleaned
+    assert '<div class="tri-block">' in cleaned
+    assert 'xml version=' not in cleaned
+    assert 'text00001.html' not in cleaned
+
+
+def test_make_epub_does_not_modify_input_file(tmp_path):
+    if shutil.which('pandoc') is None:
+        pytest.skip('pandoc chưa được cài đặt')
+
+    src = Path(__file__).parent / 'test_epub_data' / 'test_input.md'
+    dst = tmp_path / 'sample_input.md'
+    shutil.copy2(src, dst)
+    before_hash = hashlib.sha256(dst.read_bytes()).hexdigest()
+
+    make_epub = Path(__file__).resolve().parent.parent / 'scripts' / 'output' / 'make_epub.py'
+    res = subprocess.run(
+        [sys.executable, str(make_epub), str(dst), '--title', 'Immutable Test'],
+        capture_output=True, text=True, encoding='utf-8', errors='replace',
+    )
+    assert res.returncode == 0, res.stderr
+    after_hash = hashlib.sha256(dst.read_bytes()).hexdigest()
+    assert after_hash == before_hash
+    assert (tmp_path / 'sample_input.epub').exists()
+    assert not list(tmp_path.glob('.tmp_make_epub_*'))
