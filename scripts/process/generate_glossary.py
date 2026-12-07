@@ -28,7 +28,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'common'))
-from _common import setup_encoding, PROJECT_ROOT
+from _common import setup_encoding, PROJECT_ROOT, resolve_project_path
 
 
 def _read_profile(profile_dir: Path, slug: str) -> str | None:
@@ -244,7 +244,7 @@ def main():
     else:
         final_prompt = prompt_content
 
-    output_path = args.output or (PROJECT_ROOT / 'working' / f'glossary_prompt_{args.book_name}.txt')
+    output_path = resolve_project_path(args.output) if args.output else (PROJECT_ROOT / 'working' / f'glossary_prompt_{args.book_name}.txt')
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(final_prompt, encoding='utf-8')
 

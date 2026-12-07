@@ -54,9 +54,10 @@ class TestChapterHeadings:
             _make_chunk(1, 'Content 1'),
         ])
         result = merge_texts(2, chunks, 'bilingual', False, False)
-        assert '## Chuong 1' in result['merged']
-        count = result['merged'].count('## ')
-        assert count == 1, f'Expected 1 heading, got {count}'
+        # merge_texts không tự chèn '## <chapter>' để tránh trùng heading đã nằm sẵn trong chunk
+        assert '## Chuong 1' not in result['merged']
+        assert 'page-break-before' not in result['merged']
+        assert 'Content 0' in result['merged'] and 'Content 1' in result['merged']
 
     def test_two_chapters(self):
         chunks = dict([
@@ -66,10 +67,8 @@ class TestChapterHeadings:
             _make_chunk(3, 'Content 3'),
         ])
         result = merge_texts(4, chunks, 'bilingual', False, False)
-        assert '## Chuong 1' in result['merged']
-        assert '## Chuong 2' in result['merged']
-        count = result['merged'].count('## ')
-        assert count == 2, f'Expected 2 headings, got {count}'
+        assert result['merged'].count('page-break-before') == 1
+        assert 'Content 0' in result['merged'] and 'Content 2' in result['merged']
 
     def test_consecutive_same_chapter_no_repeat(self):
         chunks = dict([
@@ -78,8 +77,8 @@ class TestChapterHeadings:
             _make_chunk(2, 'Content 2', chapter='Chuong 2'),
         ])
         result = merge_texts(3, chunks, 'bilingual', False, False)
-        count = result['merged'].count('## ')
-        assert count == 2, f'Expected 2 headings (no repeat), got {count}'
+        count = result['merged'].count('page-break-before')
+        assert count == 1, f'Expected 1 page-break (no repeat for same chapter), got {count}'
 
     def test_heading_before_first_chunk(self):
         chunks = dict([
@@ -88,10 +87,11 @@ class TestChapterHeadings:
             _make_chunk(2, 'More content'),
         ])
         result = merge_texts(3, chunks, 'bilingual', False, False)
-        lines = result['merged'].split('\n')
-        heading_idx = next(i for i, l in enumerate(lines) if '## Chuong 1' in l)
-        assert heading_idx > 0, 'Heading should not be the very first line'
-        assert any('Mo dau' in l for l in lines[:heading_idx]), 'Mo dau should appear before the heading'
+        # Chunk 0 chưa có chapter nên không kích hoạt page-break trước chapter đầu tiên (Chuong 1)
+        assert 'page-break-before' not in result['merged']
+        pos0 = result['merged'].find('Mo dau')
+        pos1 = result['merged'].find('Chap 1 start')
+        assert 0 <= pos0 < pos1
 
     def test_page_break_before_second_chapter(self):
         chunks = dict([
@@ -99,23 +99,20 @@ class TestChapterHeadings:
             _make_chunk(1, 'Chap 1', chapter='Chuong 1'),
         ])
         result = merge_texts(2, chunks, 'bilingual', False, False)
-        # Page break should appear before chapter 1 (second chapter), not before mo dau
         assert "page-break-before" in result['merged'], 'Expected page-break before second chapter'
-        first_chapter_pos = result['merged'].find('## Mo dau')
+        first_pos = result['merged'].find('Intro')
         page_break_pos = result['merged'].find('page-break-before')
-        second_chapter_pos = result['merged'].find('## Chuong 1')
-        assert page_break_pos > first_chapter_pos, 'page-break should be after first chapter heading'
-        assert page_break_pos < second_chapter_pos, 'page-break should be before second chapter heading'
+        second_pos = result['merged'].find('Chap 1')
+        assert first_pos < page_break_pos < second_pos
 
     def test_trilingual_with_chapters(self):
         chunks = dict([
-            _make_chunk(0, 'Line 1A\nLine 1B', chapter='Chuong 1',
-                        original_text='Line 1A\nLine 1B', pinyin_text='L1A\nL1B'),
+            _make_chunk(0, '## Chương 1\nLine 1B', chapter='Chuong 1',
+                        original_text='## 第一章\nLine 1B', pinyin_text='## Dì yī zhāng\nL1B'),
             _make_chunk(1, 'Line 2', chapter='Chuong 2',
                         original_text='Line 2', pinyin_text='L2'),
         ])
         result = merge_texts(2, chunks, 'trilingual', False, False)
-        assert '## Chuong 1' in result['merged']
-        assert '## Chuong 2' in result['merged']
+        assert '## Chương 1' in result['merged']
         assert 'tri-block' in result['merged']
-        assert 'page-break-before' in result['merged']
+        assert result['merged'].count('page-break-before') == 1
