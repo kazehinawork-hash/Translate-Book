@@ -49,44 +49,63 @@ Dự án dịch sách tiếng Anh/Trung → tiếng Việt. AI (chat) là engine
   - `dich` — tự động dịch trọn một cuốn sách: chỉ cần file PDF/EPUB trong `input/`, lệnh chạy toàn bộ pipeline (extract → QC → detect lang → chunk → glossary → skeleton → dịch bằng AI chat → QA → merge → EPUB → audiobook) rồi trả kết quả trong `output/<slug>/`. Nếu sách đã có chunk/progress thì dịch tiếp phần còn thiếu. Người dùng không phải làm bước thủ công nào. **BƯỚC CUỐI CÙNG (bắt buộc): chạy `python scripts\manage_input.py` để cập nhật `input/`** — file sách chuyển vào `input\chua-lam\` (chưa làm) / `input\da-dich\` (đã dịch) / `input\da-audio\` (đã dịch + audio), để người dùng nhìn input là biết sách xử lý đến đâu.
 
 ## VÒNG LẶP DỊCH SÁCH (pipeline)
-1. **Extract**: `scripts/pipeline/run_pipeline.py` (MinerU cho PDF, epub_extract cho EPUB) → `working/extracted/<slug>/raw.md`
-2. **QC**: `scripts/process/post_extract_qc.py`
+1. **Extract**: `scripts/pipeline/run_pipeline.py` (MinerU cho PDF, `scripts/extract/epub_extract.py` cho EPUB — mặc định khử lặp mức câu `>= 300` ký tự: luôn giữ lần đầu và mọi câu mới ở đầu/giữa/cuối khối gộp, cắt phần đã xuất hiện trước đó, kèm chốt an toàn bắt buộc kiểm tập câu `>= 20` ký tự cấp chương + toàn sách và rollback giữ nguyên bản gốc nếu thiếu vào `extract_warnings.json` [`dedup_rolled_back`]; có cờ `--keep-duplicates` và `--dedup-report-only`) → `working/extracted/<slug>/raw.md`
+2. **QC**: `scripts/process/post_extract_qc.py` (cảnh báo lỗi định dạng, mojibake và khối lặp dài `>= 300` ký tự qua `kiem_tra_khoi_lap`)
 3. **Detect lang** + **OpenCC t2s** (nếu zh-Hant)
 4. **Chunk**: `scripts/process/chunk_text.py` strategy smart (ZH: min 1500/max 3000 chữ)
 5. **Glossary**: `scripts/process/generate_glossary.py` → CSV `glossary/<slug>.csv` (bước trung gian). **Chạy `python scripts\process\merge_glossary.py --book <slug> --author <author> [--genre <genre>]`** để gộp vào **`glossary/master.csv`** (file trung tâm duy nhất, cột `source,target,type,note,book,author,genre`). **Ngay sau khi gộp xong: XÓA file trung gian `glossary/<slug>.csv`** (merge_glossary.py tự xóa), giữ thư mục `glossary/` luôn tối giản và sạch sẽ (chỉ chứa `master.csv` và `_template.*`). Master **tự tách** thành `master_001.csv`, ... khi phình (>300 dòng) — `glossary_lib.py` tự gộp khi đọc. Mọi script (QA, translate, pipeline) tự lọc từ master theo slug qua `filter_for_book()` — **không cần file per-book**. Khi cần dọn: `--normalize` (dedupe) / `--check` / `--info`. Nếu master chưa có, gộp lần đầu bằng `python scripts\common\build_master.py`.
 6. **Skeleton trilingual**: `scripts/translate/init_trilingual_skeleton.py --chunks-dir ... --progress-dir ...` → progress JSON `{chunk_id, total_chunks, chapter, source_text, translated_text, word_count_source, word_count_translated, mode:'trilingual', original_text, pinyin_text}`
 7. **Dịch**: subagent dịch `original_text` dòng-đối-dòng sang `translated_text` (số dòng BẰNG nhau), giữ heading `#`/`##`, giữ nguyên dòng `![...]` ảnh, bỏ `///` OCR dư, dùng glossary, `translated_at="2026-07-31T00:00:00"`, ghi `json.dumps(ensure_ascii=False, indent=2)` utf-8. (KHÔNG dùng Local AI — chất lượng kém, đã bỏ.)
 8. **QA**: tạo `working/qa/<slug>/vi_only.md` (nối `translated_text`) → `scripts/qa/glossary_qa.py` (kiểm tra Hán sót <5%, thuật ngữ, mojibake, dòng lặp)
-9. **Merge**: `scripts/output/merge_chunks.py --format trilingual --force` → `output/books/<tên-sách-gốc>/final/tamngu.md` (thư mục output = tên file input, có `metadata.json`; chi tiết xem `.opencode/command/dich.md`). Đồng thời sao chép `working/extracted/<slug>/raw.md` vào `output/books/<tên-sách-gốc>/final/raw.md` để lưu trữ trọn vẹn bản gốc cùng với `vi.md`/`tamngu.md`.
-10. **EPUB**: `scripts/output/make_epub.py` (cần pandoc) → **chỉ 1 file `<tên-sách-input>.epub` ở gốc** thư mục output; **KHÔNG tạo** `final/*.epub`/`trilingual.epub`. Sách ZH **bắt buộc nhúng font** Noto Serif SC (tránh Calibre hiện `?`). Chi tiết + checklist bắt buộc xem `.opencode/command/dich.md` mục J/K.
+9. **Merge**: `scripts/output/merge_chunks.py --format trilingual --force` → `output/books/<tên-sách-gốc>/final/tamngu.md` (thư mục output = tên file input, có `metadata.json`; chi tiết xem `.opencode/command/dich.md`; `merge_chunks.py` tự động chặn/cắt chunk trùng `source_text` hoặc gối đầu). Đồng thời sao chép `working/extracted/<slug>/raw.md` vào `output/books/<tên-sách-gốc>/final/raw.md` để lưu trữ trọn vẹn bản gốc cùng với `vi.md`/`tamngu.md`.
+   - **Kiểm lặp bắt buộc sau Merge, trước EPUB/Audio**: chạy `python scripts\qa\find_duplicate_passages.py --book <slug>` (xuất `working/qa/duplicate_passages.md`) để phát hiện khối lặp dài (≥ 300 ký tự) trong `final/vi.md`/`tamngu.md` trước khi đóng gói EPUB hoặc tạo audio.
+10. **EPUB**: `scripts/output/make_epub.py` (cần pandoc; làm sạch trên bộ nhớ + file tạm cạnh input rồi đưa cho pandoc, **không sửa file đầu vào**, giữ cân bằng cặp thẻ `<div>`) → **chỉ 1 file `<tên-sách-input>.epub` ở gốc** thư mục output; **KHÔNG tạo** `final/*.epub`/`trilingual.epub`. Sách ZH **bắt buộc nhúng font** Noto Serif SC (tránh Calibre hiện `?`). Chi tiết + checklist bắt buộc xem `.opencode/command/dich.md` mục J/K.
 11. **Audiobook** (sách ZH): Clone giọng từ audiobook mẫu → VieNeu-TTS v3 Turbo → tạo audio từ `output/books/<tên-sách-gốc>/final/vi.md` (bản dịch thuần Việt)
 12. **Cập nhật input/ (BẮT BUỘC)**: `python scripts\manage_input.py` — di chuyển file nguồn vào `input\da-dich\` (đã dịch) hoặc `input\da-audio\` (đã dịch + audio) để người dùng biết trạng thái.
 
-## BƯỚC 11 — TẠO AUDIOBOOK (VieNeu-TTS v3 Turbo)
+## BƯỚC 11 — TẠO AUDIOBOOK (VieNeu-TTS v3 Turbo 3.8.6)
 
 ### Pipeline
-1. **Trích reference audio**: `manage_voice.py extract` — lấy 5-10s giọng đọc sạch từ file audiobook mẫu, save WAV + metadata vào `core/voices/` (chỉ cần làm 1 lần). Dùng `--auto` để tự tìm đoạn giọng sạch bằng energy VAD (không cần chỉ `--start`)
-2. **Clone giọng**: `tts.add_voice(name, ref_path)` — tự extract speaker embedding (192-d x-vector) + MOSS code tokens
-3. **Đọc text Việt**: Đọc trực tiếp `<slug>-vi.md` (bản dịch thuần Việt từ bước 9 Merge). Text được làm sạch markdown (bảng/link/chú thích/ảnh), đọc cả tên chapter (tắt bằng `--no-read-titles`). Kèm `_apply_pronounce` (DEFAULT_PRONOUNCE cho tech words: AI, GPS...) + per-book overrides từ `<slug>-pronunciation.json`
-4. **Text preprocessing** (trước TTS): `_preprocess_chunk_text` chạy cho MỖI chunk trước khi gửi TTS:
-   - `normalize_for_tts()` — xóa ký tự Unicode nguy hiểm (zero-width, bidi, BOM), decode HTML entities (`&amp;→&`), giới hạn ký tự lặp (`!!!!!→!!!`), gộp whitespace
-   - `apply_pronunciation()` — per-book overrides từ `working/profile/<slug>-pronunciation.json`, inline overrides `[[term|replacement]]` trong text
-5. **Smart chunk**: Chia text ≤240 ký tự/đoạn (VieNeu limit ~256), ưu tiên tách tại sentence-end (`.!?…。！？`), abbreviation-aware (Mr., Dr., ks., ts., vs., etc.), CJK-aware, merge unspeakable chunks (chỉ chứa dấu câu → gộp vào chunk liền kề)
-6. **Generate**: `tts.infer(chunk, voice=name, style="doc_truyen")` từng đoạn. Checkpoint theo chunk (resume nhanh giữa chừng), retry 3 lần
-6. **Join**: `np.concatenate(all_audio)` + silence 0.4-0.8s giữa các đoạn → normalize từng chunk (0.95) + fade 10ms + master normalize (0.92) → WAV 48kHz
-7. **MP3**: Tự động convert WAV → MP3 128kbps (xóa WAV trừ `--keep-wav`), kèm metadata title/album
+1. **Trích & chọn reference audio**: `manage_voice.py extract` — lấy 3–8s giọng đọc sạch từ file audiobook mẫu (cảnh báo nếu < 3s hoặc > 8s sau khi cắt khoảng lặng 2 đầu giống `VieNeu 3.8.6`), save WAV + metadata vào `core/voices/`.
+   - Dùng `--separate` để tách stem `vocals` bằng **Demucs** (`htdemucs`) trước khi cắt (ghi `"clean": true, "separated": "demucs"` vào JSON).
+   - Dùng `--auto` (VAD) hoặc `--auto-best N` (mặc định 6: sinh thử câu chuẩn cho N đoạn ứng viên, chấm điểm `speaker_emb` cosine + `(1 - CER)` và lưu đoạn tốt nhất, xuất mẫu nghe vào `output/samples/voice_candidates/`). **Không tự động `set-active`** nếu người dùng chưa nghe xác nhận.
+   - `validate_reference` kiểm tra duration + `effective_duration` (ngưỡng 3–8s sau trim khoảng lặng), sample rate, peak, SNR ước lượng, tỷ lệ clipping, khoảng lặng và cảnh báo nghi lẫn nhạc nền; `configure_vieneu_logging()` hiển thị cảnh báo từ logger `Vieneu` ra CLI.
+2. **Clone giọng & cache enrollment**: `enroll_or_load_voice` dùng `tts.add_voice(..., denoise=...)` + `tts.save_voices(...)` lưu speaker embedding (192-d x-vector) + MOSS code tokens vào `working/voices_cache/` theo hash WAV + cờ denoise + `vieneu_version` (tự vô hiệu hoá cache 3.4.0 cũ vốn dính lỗi đệm frame #198).
+   - Cờ `--ref-denoise {auto,on,off}` (mặc định `auto` = bật denoise nếu metadata voice không có `"clean": true`).
+3. **Chuẩn hoá & phát âm văn bản (đúng 1 lần trước chunking)**: `prepare_text_for_tts` chạy tuần tự:
+   - `normalize_for_tts()` — xóa ký tự Unicode nguy hiểm (zero-width, bidi, BOM), decode HTML entities (`&amp;→&`), giới hạn ký tự lặp (`!!!!!→!!!`), gộp whitespace.
+   - `apply_pronunciation()` — áp dụng cho các mục chuỗi `"từ": "cách đọc"`, đúng 1 lần, longest-key-first, giữ nguyên hoa/thường (`key` có chữ HOA khớp phân biệt hoa/thường; `key` toàn thường khớp không phân biệt). Thứ tự ưu tiên: inline `[[term|replacement]]` > per-book `working/profile/<slug>-pronunciation.json` > `--pronounce-json` > `DEFAULT_PRONOUNCE`.
+   - **`phoneme_dict` (VieNeu 3.8.6, PR #231)**: Trong `working/profile/<slug>-pronunciation.json` hoặc `--pronounce-json`, có thể viết mục mức âm vị dạng `{"từ": {"phoneme": "<chuỗi IPA>"}}` (thay nguyên từ, không phân biệt hoa/thường, không cắn vào giữa từ). Kiểm tra phoneme đầu ra bằng `pronunciation.py --show-phonemes "câu" [--slug ...]`.
+   - `normalize_by_sea_g2p()` — bộ chuẩn hoá số/ngày/tiền/%/La Mã/viết tắt duy nhất (bảo vệ emotion tags).
+   - Chặn & cảnh báo ký tự Hán/Kana/Pinyin có dấu còn sót trước TTS (`filter_foreign_text`), in tổng số cuối lần chạy.
+4. **Smart chunk**: Chia text ≤280 ký tự/đoạn (`MAX_CHARS = 280`, trần cứng `TTS_MAX_CHARS = 320`), ưu tiên tách tại sentence-end (`.!?…。！？`), abbreviation-aware (`Mr.`, `Dr.`, `ks.`, `ts.`, `v.v.`, `TS.`, `PGS.`), CJK-aware, merge unspeakable chunks.
+5. **Generate**: `tts.infer` / `tts.infer_batch` (GPU dùng CUDA graph trên VieNeu 3.8.6, truyền `phoneme_dict`). **Lưu ý**: VieNeu v3 Turbo đã deprecated tham số `style` — phong cách đọc phụ thuộc hoàn toàn vào giọng mẫu (`active.wav`). Checkpoint theo chunk (`_audio_cache_signature` gồm text, tham số sampling, `ref_denoise`, `ref_sha256`, `vieneu_version`, `phoneme_dict`), retry 3 lần.
+6. **Tự kiểm ASR QA & quét lại MP3**: Cờ `--asr-check` (mặc định TẮT), `--asr-cer-max 0.15`, `--asr-retries 2`, `--spk-sim-min 0.70`. Dùng `faster-whisper` (`large-v3` GPU / `small` CPU) + cosine `speaker_emb` kiểm từng chunk sau batch; bắt thêm lặp n-gram 3–6 từ (`lặp cụm từ`). Chế độ `--scan` / `--scan-all` **ưu tiên dùng sidecar `chXX.chunks.json`** nếu có (dùng văn bản & timestamp thật, bỏ qua căn chỉnh toàn cục); với MP3 cũ không có sidecar thì quét cửa sổ 30s chồng lấn 4s + `SequenceMatcher`, tự động phân biệt:
+   - **`text_mismatch`** (tỷ lệ độ dài ngoài `0.7–1.4`, độ giống < 0.6, hoặc > 20% đoạn rỗng — loại khỏi CER/gợi ý tạo lại; thử tìm `mapped_to=chYY` nếu lệch mục lục),
+   - **`text_changed`** (`vi.md` mới hơn MP3 với `similarity` trong `[0.55, 0.80)` — đổi văn phong cùng nguyên tác; loại khỏi CER đọc thật, vẫn giữ cảnh báo `lặp cụm từ` đã xác nhận),
+   - **`alignment_collapse`** (một đoạn bị dồn > 5× thời lượng kỳ vọng hoặc > 120s — tách riêng khoảng thời gian để nghe kiểm, không gán CER nghìn % hay lặp cụm từ),
+   - **`scan_artifact`** (đoạn trước đó bị báo nặng do cửa sổ 30s, khi nghe xác nhận cục bộ `[prev_start-2s, next_end+2s]` với `vad_filter=False` đã đọc đúng bình thường; loại khỏi CER và gợi ý tạo lại — lượt xác nhận mặc định BẬT trong `--scan`, tắt bằng `--no-confirm`),
+   - **`asr_gap`** (ASR bỏ sót vùng có năng lượng giọng nói — không tính vào CER đọc thật),
+   - **lỗi đọc thật** (`lặp` / `nuốt chữ` / `sai chữ`; phân mức `nặng` đã xác nhận `confirmed=True` / `nhẹ` / `chỉ nghe kiểm`; chỉ chương có lỗi nặng `confirmed=True` mới tính vào `Chương gợi ý tạo lại`).
+   Xuất `working/qa_audio/<slug>/chXX.json`, `summary.md` và `_all_books.md`. Có thể chạy bù lượt xác nhận trên JSON sẵn có bằng `--confirm-only` / `--confirm-all`.
+7. **LoRA fine-tune (đang chờ xác nhận nguồn audio từ người dùng)**: Quy trình tham khảo `working/lora/VieNeu-TTS/finetune/README.md` (`working/venv-lora` riêng → `build_lora_dataset.py` → `prepare_dataset.py` → `train_lora.py --merge` → `make_voice.py` → `--model-dir` trong `audiobook_long.py`, hiện chưa chạy train vì chờ chọn file nguồn).
+8. **Join, MP3 & Sidecar**: `np.concatenate` + micro edge fade + silence 0.4–0.8s giữa đoạn → ghi đồng thời sidecar **`chXX.chunks.json`** (`vi_md_sha256`, `chapter_title`, `{chunk_id, text_after_prepare, start_s, end_s}`, `vieneu_version`, `voice`, `ref_sha256`) → master normalize (0.92) + fade → trộn nhạc nền (`--music-auto --music-volume 0.15`) → MP3 128kbps kèm ID3/cover.
 
 ### Scripts
-- `scripts/audiobook/manage_voice.py` — Quản lý reference audio: extract (có `--auto` VAD), save WAV + metadata, list/info/delete/set-active/active, preview, validate chất lượng (duration/sample rate/peak)
-- `scripts/audiobook/audiobook_long.py` — Tạo audio từ -vi.md: auto-detect chapters, `--first`/`--chapter N`/`--sample`/`--force`/`--voice NAME`/`--temperature`/`--top-k`/`--bitrate`/`--no-read-titles`/`--keep-wav`/`--merge`, resume checkpoint (theo chapter + theo chunk), retry, auto MP3. **Chuẩn GPU (08-13)**: `--gpu --batch-size 16` — benchmark RTF 0.12 (nhanh ~2x so với batch-size 8 cũ), chất lượng tương đương. Áp dụng cho mọi sách sau. **Nhạc nền chuẩn (08-13)**: `--music-volume 0.15` (user chốt mức này, nhạc nhỏ hơn 0.20 cũ).
-- `scripts/audiobook/text_normalize.py` — Text normalization trước TTS (tham khảo VoiceStudio): xóa ký tự Unicode nguy hiểm, decode HTML entities, giới hạn ký tự lặp, gộp whitespace. Pure function, idempotent.
-- `scripts/audiobook/pronunciation.py` — Pronunciation lexicon (tham khảo VoiceStudio): word-boundary-aware replacement, inline overrides `[[term|replacement]]`, load per-book JSON từ `working/profile/<slug>-pronunciation.json`. Merge với DEFAULT_PRONOUNCE + --pronounce-json.
+- `scripts/audiobook/manage_voice.py` — Quản lý reference audio: `extract` (`--auto`, `--separate`, `--auto-best N`, `--gpu`), `list`/`info`/`delete`/`set-active`/`active`, `preview` (`--ref-denoise`), `validate_reference` (3–8s sau trim, SNR/clipping/silence/nhạc nền), cache enrollment (`enroll_or_load_voice`).
+- `scripts/audiobook/audiobook_long.py` — Tạo audio từ `vi.md`: `--first`/`--chapter N`/`--sample`/`--force`/`--voice NAME`/`--ref-denoise {auto,on,off}`/`--asr-check`/`--asr-cer-max`/`--asr-retries`/`--spk-sim-min`/`--temperature`/`--top-k`/`--bitrate`/`--no-read-titles`/`--keep-wav`/`--merge`/`--out-dir`. Xuất kèm sidecar `chXX.chunks.json`. **Chuẩn GPU (3.8.6 CUDA graph)**: `--gpu --batch-size 32 --music-auto --music-volume 0.15 --temperature 0.3 --top-k 10` (RTF ~0.028, VRAM đỉnh 1.43 GB trên RTX 3060; default `--batch-size` = 32).
+- `scripts/audiobook/asr_check.py` — ASR QA dùng `faster-whisper`: `check_chunk()`, `detect_phrase_repetition()`, `merge_window_words()`, `load_chapter_sidecar()`, `confirm_chunk_window()`, `detect_chapter_text_mismatch()`, quét MP3 (`--slug <slug> --scan [--audio-dir ...] [--no-confirm]`, `--scan-all [--has-audio-only] [--force-rescan]`, `--confirm-only`, `--confirm-all`, `--fix-metadata [--yes]`) xuất `working/qa_audio/<slug>/chXX.json`, `summary.md` và `working/qa_audio/_all_books.md`.
+- `scripts/qa/find_duplicate_passages.py` — Phát hiện khối lặp dài ≥ 300 ký tự trong `final/vi.md`/`tamngu.md` (`--book <slug> | --all [--draft-dedup]`), xuất `working/qa/duplicate_passages.md`.
+- `scripts/audiobook/build_pronunciation.py` — Đọc `glossary/master.csv` qua `filter_for_book()` sinh nháp `working/profile/<slug>-pronunciation.json` (merge an toàn, không ghi đè mục người dùng đã sửa).
+- `scripts/audiobook/ab_pronounce.py` — A/B test so sánh `DEFAULT_PRONOUNCE` với En–Vi tự động của VieNeu 3.8.6, xuất mẫu MP3 + `report.md` vào `output/samples/ab_pronounce/`.
+- `scripts/audiobook/text_normalize.py` — Text normalization trước TTS (pure function, idempotent).
+- `scripts/audiobook/pronunciation.py` — Quản lý `DEFAULT_PRONOUNCE`, `apply_pronunciation`, `load_phoneme_overrides`, CLI `--show-phonemes`.
 
 ### Env
-- venv: `working/venv-vieneu/` (Python 3.11, `pip install vieneu`)
-- Chạy GPU: `--gpu --batch-size 16` (RTF ~0.12, chuẩn từ 08-13 — benchmark nhanh ~2x batch 8 cũ, chất lượng tương đương). CPU (ONNX Runtime) RTF ~0.42, chỉ dùng khi không có GPU
-- 14 preset voices, emotion tags ([cười]/[thở dài]/[hắng giọng]), 3 styles (tu_nhien/tin_tuc/doc_truyen)
-- Voice clone cần 3-8s reference audio sạch
+- venv: `working/venv-vieneu/` (Python 3.11, `vieneu 3.8.6`, `torch 2.13.0+cu126`, `transformers 5.15.0`, `sea-g2p`, `demucs`, `faster-whisper`, `pytest`; cài bằng `pip install -U "vieneu==3.8.6"` không kèm `[cuda]` để tránh hạ `torch==2.8.0`; rollback bằng `working/tmp/venv-vieneu-freeze-before.txt`).
+- Chạy GPU: `--gpu --batch-size 32` (RTF ~0.028). CPU (ONNX Runtime) chỉ dùng khi không có GPU (không chạy được LoRA merge).
+- 14 preset voices, emotion tags (`[cười]`/`[thở dài]`/`[hắng giọng]`); phong cách đọc đi theo giọng mẫu (`style` đã deprecated trên v3 Turbo).
+- Voice clone cần 3–8s reference audio sạch.
 
 ### Output
 - `output/books/<slug>/audiobook/ch01.mp3` — audio chapter (MP3 128kbps, ~10MB/chapter, kèm metadata title/album)
@@ -105,14 +124,17 @@ Dự án dịch sách tiếng Anh/Trung → tiếng Việt. AI (chat) là engine
 - `working/profile/<slug>.md` — hồ sơ văn chương per-book (giọng văn, xưng hô, đoạn mẫu "láng"), tạo ở bước F2 và ĐỌC khi dịch mỗi chunk — **KHÔNG commit** (sản phẩm)
 - `working/progress/<slug>/` — chunk đã dịch, **KHÔNG commit** (sản phẩm trung gian)
 - `working/progress_audio/` — progress + cache audiobook, **KHÔNG commit** (sản phẩm)
+- `working/tmp/` — nơi duy nhất để file nháp/thử nghiệm tạm thời, **KHÔNG commit**
+- `working/_archive/` — nơi lưu trữ tạm các file/thư mục dọn dẹp (kèm `MANIFEST.md` để `--restore` trước khi xoá hẳn), **KHÔNG commit**
 - `working/venv-vieneu/` — venv VieNeu-TTS, **KHÔNG commit**
+- Định kỳ chạy `.venv\Scripts\python.exe scripts\tidy_workspace.py --plan` để kiểm kê và gom file nháp vào `working/_archive/` (không xoá vĩnh viễn).
 - `glossary/` — glossary cuốn, **KHÔNG commit** (sản phẩm)
 - `output/` — toàn bộ sản phẩm (final/*.md, ảnh, audiobook, epub), **KHÔNG commit**; giữ local/Drive
 - `output/samples/` — test samples, **KHÔNG commit**
 - `core/` — audio mẫu + reference voices dùng chung, **KHÔNG commit**
 - `core/voices/` — reference audio đã extract (WAV + JSON metadata), **KHÔNG commit**
-- Scripts chạy bằng `.venv\Scripts\python.exe` (Python 3.11)
-- Audiobook scripts chạy bằng `working/venv-vieneu\Scripts\python.exe`
+- Scripts và unit test chính (`pytest tests --ignore=tests/audiobook`, gồm `test_epub_extract_dedup.py`, `test_make_epub.py`, ...) chạy bằng `.venv\Scripts\python.exe` (Python 3.11)
+- Audiobook scripts và `pytest tests/audiobook` chạy bằng `working/venv-vieneu\Scripts\python.exe`
 
 ## MÔI TRƯỜNG
 - Windows / PowerShell 5.1. Không dùng `&&`; dùng `;` và `if ($?)`.
