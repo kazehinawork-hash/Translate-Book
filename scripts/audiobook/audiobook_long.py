@@ -29,7 +29,20 @@ import soundfile as sf
 
 # Text preprocessing trước TTS (text_normalize + pronunciation)
 from text_normalize import normalize_for_tts
-from pronunciation import apply_pronunciation
+from pronunciation import (
+    DEFAULT_PRONOUNCE,
+    apply_pronunciation,
+    load_pronunciation_json,
+    load_phoneme_overrides,
+)
+from manage_voice import (
+    should_denoise_reference,
+    enroll_or_load_voice,
+    cosine_similarity,
+    _patch_torchaudio_load,
+    get_vieneu_version,
+    configure_vieneu_logging,
+)
 
 # scipy dùng cho fftconvolve (làm mượt envelope nhạc nền nhanh hơn np.convolve)
 try:
@@ -486,25 +499,42 @@ def cleanup_markdown(text: str) -> str:
     return text.strip()
 
 
-# Cache VietNormalizer instance
-_viet_normalizer = None
-
 # Cache sea_g2p.Normalizer (đã có sẵn trong venv vieneu) để normalize số/ngày/
 # tiền/viết tắt TRƯỚC khi tách câu & chunk — tránh cắt nhầm "3.5"/"1.200.000".
 _sea_g2p_normalizer = None
 
+# Bảo vệ emotion tags của VieNeu v3 Turbo khỏi bị sea_g2p tước dấu ngoặc vuông
+_EMOTION_TAG_RE = re.compile(
+    r"(\[(?:cười|cuoi|thở dài|tho dai|hắng giọng|hang giong|chuckle|sigh|clear throat)\])",
+    re.IGNORECASE,
+)
+
 
 def normalize_by_sea_g2p(text: str) -> str:
-    """Chuẩn hóa số/ngày/tiền/viết tắt bằng sea_g2p (giống tầng normalize của vieneu).
+    """Chuẩn hóa số/ngày/tiền/viết tắt bằng sea_g2p (bộ chuẩn hoá duy nhất).
 
     Chỉ chạy khi có sẵn sea_g2p (venv vieneu); nếu không thì trả nguyên text.
     Không ép punc_norm để giữ dấu câu gốc (tránh biến "3." thành hết câu giả).
+    Giữ nguyên các emotion tags ([cười], [thở dài], [hắng giọng]) cho VieNeu.
     """
     global _sea_g2p_normalizer
+    if not text:
+        return ""
     try:
         if _sea_g2p_normalizer is None:
             from sea_g2p import Normalizer
-            _sea_g2p_normalizer = Normalizer()
+            _sea_g2p_normalizer = Normalizer(lang="vi")
+        if "[" in text and _EMOTION_TAG_RE.search(text):
+            parts = _EMOTION_TAG_RE.split(text)
+            out_parts = []
+            for idx, part in enumerate(parts):
+                if not part:
+                    continue
+                if idx % 2 == 1:
+                    out_parts.append(part)
+                else:
+                    out_parts.append(_sea_g2p_normalizer.normalize(part, punc_norm=False))
+            return " ".join(p.strip() for p in out_parts if p.strip())
         return _sea_g2p_normalizer.normalize(text, punc_norm=False)
     except Exception as e:
         # sea_g2p không có / lỗi → bỏ qua (vieneu vẫn tự normalize khi phonemize)
@@ -512,135 +542,114 @@ def normalize_by_sea_g2p(text: str) -> str:
             print(f"   ⚠️  sea_g2p chưa có — bỏ qua normalize số trước chunk: {e}")
         return text
 
-# ── Từ điển phát âm ngoại lệ (từ mượn/tiếng Anh đọc theo cách Việt hoá) ──
-# Thứ tự: từ DÀI trước (tránh khớp nhầm tiền tố của từ ghép), tất cả lowercase.
-DEFAULT_PRONOUNCE = {
-    "ok": "ô kê",
-    "oke": "ô kê",
-    "okay": "ô kê",
-    "AI": "ê a i",  # chỉ viết HOA (viết tắt AI), không đụng "ai" (đại từ tiếng Việt)
-    "wifi": "uy phai",
-    "wi-fi": "uy phai",
-    "tv": "tê vi",
-    "tivi": "ti vi",
-    "sms": "ét em mờ ét",
-    "email": "i meo",
-    "e-mail": "i meo",
-    "website": "uép sao",
-    "web": "uép",
-    "app": "ép",
-    "apps": "ép",
-    "iphone": "ai phôn",
-    "android": "an đroi",
-    "windows": "uin đâu",
-    "software": "phần mềm",
-    "hardware": "phần cứng",
-    "bim": "bim",
-    "data": "đa ta",
-    "file": "phai",
-    "files": "phai",
-    "server": "xơ vơ",
-    "cloud": "clao",
-    "online": "on lai",
-    "offline": "óp phai",
-    "internet": "in tơ nét",
-    "google": "gồ gồ",
-    "youtube": "iu túp",
-    "facebook": "phây búc",
-    "chat": "chát",
-    "video": "vi đê ô",
-    "audio": "au đi ô",
-    "photo": "phô tô",
-    "robot": "rô bốt",
-    "computer": "côm piu tơ",
-    "laptop": "láp tốp",
-    "phone": "phôn",
-    "tablet": "táp lét",
-    "camera": "ca mê ra",
-    "gps": "gi pi ét",
-    "bluetooth": "bơ lu tút",
-    "html": "hát tê em mờ en",
-    "css": "xê ét ét",
-    "pdf": "pi đi ép",
-    "docx": "đóc x",
-    "xlsx": "éc xen x",
-    "api": "ê pi ai",
-    "url": "iu a en",
-    "www": "u u u",
-    "https": "hát tê tê ép x",
-    "http": "hát tê tê pi",
-    "vpn": "vi pi en",
-}
 
-_pronounce_map = dict(DEFAULT_PRONOUNCE)  # copy mặc định; có thể bị ghi đè bằng --pronounce-json
-_pronounce_sorted = sorted(DEFAULT_PRONOUNCE.keys(), key=len, reverse=True)
+# Extra lexicon nạp từ --pronounce-json (giữ nguyên hoa/thường của key)
+_extra_pronounce_lexicon: dict[str, str] = {}
 
 
-def _apply_pronounce(text: str) -> str:
-    """Thay từ mượn/ngoại lệ trong text bằng cách đọc Việt hoá.
+def load_pronounce_dict(path: str) -> dict[str, str]:
+    """Nạp từ điển phát âm ngoại lệ từ JSON (--pronounce-json), giữ nguyên hoa/thường."""
+    global _extra_pronounce_lexicon
+    data = load_pronunciation_json(path)
+    if data:
+        _extra_pronounce_lexicon.update(data)
+        print(f"   📖 Đã nạp từ điển phát âm: {len(data)} từ bổ sung (tổng {len(_extra_pronounce_lexicon)})")
+    elif path and os.path.exists(path):
+        print(f"   ⚠️  --pronounce-json rỗng hoặc không hợp lệ: {path}")
+    return _extra_pronounce_lexicon
 
-    - Key viết HOA (vd "AI") → chỉ khớp khi viết HOA (tránh đụng "ai" thường).
-    - Key viết thường → khớp không phân biệt hoa/thường.
+
+# ── Chặn chữ Hán / Kana / Pinyin có dấu còn sót trước TTS (D2) ────────────────
+_RESIDUAL_HAN_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]+")
+_RESIDUAL_KANA_RE = re.compile(r"[\u3040-\u309f\u30a0-\u30ff]+")
+# Ký tự Pinyin đặc trưng không tồn tại trong tiếng Việt (thanh ngang/hỏi pinyin + ü)
+_RESIDUAL_PINYIN_RE = re.compile(
+    r"\b[^\W\d_]*[āǎēěīǐōǒūǔǖǘǚǜüĀǍĒĚĪǏŌǑŪǓǕǗǙǛÜ][^\W\d_]*\b"
+)
+
+
+def filter_foreign_text(text: str, location: str = "", quiet: bool = False) -> tuple[str, int]:
+    """Phát hiện và loại bỏ chữ Hán, Kana, Pinyin có dấu còn sót trước TTS (D2).
+
+    Trả về ``(cleaned_text, total_hits)``. Nếu có từ/cụm sót và ``quiet=False``,
+    in cảnh báo kèm vị trí (chương, đoạn).
     """
-    if not _pronounce_sorted:
-        return text
-    for word in _pronounce_sorted:
-        if word != word.lower():
-            # Key có ký tự HOA → match chính xác (case-sensitive)
-            pattern = r"(?<![\w])" + re.escape(word) + r"(?![\w])"
-            text = re.sub(pattern, _pronounce_map[word], text)
-        else:
-            pattern = r"(?<![\w])" + re.escape(word) + r"(?![\w])"
-            text = re.sub(pattern, _pronounce_map[word], text, flags=re.IGNORECASE)
-    return text
+    if not text:
+        return "", 0
+    hits: list[str] = []
+
+    def _collect(pattern):
+        nonlocal text
+        found = pattern.findall(text)
+        if found:
+            hits.extend(found)
+            text = pattern.sub("", text)
+
+    _collect(_RESIDUAL_HAN_RE)
+    _collect(_RESIDUAL_KANA_RE)
+    _collect(_RESIDUAL_PINYIN_RE)
+
+    if hits:
+        # Dọn ngoặc rỗng & khoảng trắng dư sau khi bóc ký tự sót
+        text = re.sub(r"\(\s*\)|\[\s*\]", "", text)
+        text = re.sub(r"\s+", " ", text).strip()
+        if not quiet:
+            loc = f" tại {location}" if location else ""
+            sample = ", ".join(repr(h) for h in hits[:5])
+            more = f" (+{len(hits)-5})" if len(hits) > 5 else ""
+            print(f"   ⚠️  [D2] Chặn {len(hits)} cụm Hán/Kana/Pinyin sót{loc}: {sample}{more}")
+    return text, len(hits)
 
 
-def load_pronounce_dict(path: str) -> None:
-    """Nạp từ điển phát âm ngoại lệ từ JSON (ghi đè/merge lên mặc định)."""
-    global _pronounce_sorted, _pronounce_map
-    if not path or not os.path.exists(path):
-        return
-    with open(path, "r", encoding="utf-8") as f:
-        data = json.load(f)
-    if not isinstance(data, dict):
-        print(f"   ⚠️  --pronounce-json phải là object {{'từ': 'cách đọc'}}")
-        return
-    _pronounce_map.update({str(k).lower(): str(v) for k, v in data.items()})
-    _pronounce_sorted = sorted(_pronounce_map.keys(), key=len, reverse=True)
-    print(f"   📖 Đã nạp từ điển phát âm: {len(data)} từ bổ sung (tổng {len(_pronounce_map)})")
+def prepare_text_for_tts(
+    text: str,
+    slug: str = None,
+    extra_lexicon: dict[str, str] = None,
+) -> str:
+    """Pipeline chuẩn hoá văn bản ĐÚNG 1 LẦN trước chunking/TTS.
 
-
-def normalize_vietnamese_text(text: str) -> str:
-    """Chuẩn hóa văn bản tiếng Việt cho TTS sử dụng VietNormalizer.
-
-    Chuyển đổi số thành chữ, chuẩn hóa ngày tháng, tiền tệ,
-    từ viết tắt, từ mượn.
+    Thứ tự bắt buộc:
+      1. normalize_for_tts: xóa ký tự Unicode xấu, decode HTML entities, gộp whitespace
+      2. apply_pronunciation: inline [[term|x]] > per-book JSON > --pronounce-json > DEFAULT
+         (chạy TRƯỚC sea_g2p để giữ nguyên hoa/thường của key như "AI", "An", và không bị
+         sea_g2p tước dấu ngoặc [[...|...]])
+      3. normalize_by_sea_g2p: chuẩn hoá số/ngày/tiền/%/La Mã/viết tắt (chỉ 1 bộ duy nhất)
     """
-    global _viet_normalizer
-    # 1. Từ điển phát âm ngoại lệ (từ mượn) — chạy trước normalizer
-    text = _apply_pronounce(text)
-    try:
-        if _viet_normalizer is None:
-            from vietnormalizer import VietnameseNormalizer
-            _viet_normalizer = VietnameseNormalizer()
-        return _viet_normalizer.normalize(text)
-    except ImportError:
-        # VietNormalizer chưa được cài đặt, bỏ qua chuẩn hóa
-        return text
-    except Exception as e:
-        # Lỗi khi chuẩn hóa, trả về text gốc
-        print(f"   ⚠️  VietNormalizer error: {e}")
-        return text
+    if not text:
+        return ""
+    out = normalize_for_tts(text)
+    eff_extra = extra_lexicon if extra_lexicon is not None else (_extra_pronounce_lexicon or None)
+    out = apply_pronunciation(out, slug=slug, extra_lexicon=eff_extra)
+    out = normalize_by_sea_g2p(out)
+    return re.sub(r"\s+", " ", out).strip()
 
 
-def extract_chapter_text(lines: list, start: int, end: int, include_title: bool = True) -> list:
+def normalize_vietnamese_text(text: str, slug: str = None,
+                              extra_lexicon: dict[str, str] = None) -> str:
+    """Alias tương thích ngược cho pipeline chuẩn hoá đơn tuyến (không còn vietnormalizer)."""
+    return prepare_text_for_tts(text, slug=slug, extra_lexicon=extra_lexicon)
+
+
+def extract_chapter_text(lines: list, start: int, end: int, include_title: bool = True,
+                         slug: str = None, extra_lexicon: dict[str, str] = None,
+                         chapter_num: int = None, stats: dict = None) -> list:
     """Trích xuất text Việt thành các đoạn văn (paragraphs).
 
     Trả về list of (paragraph_text, ends_paragraph).
     ends_paragraph=True nếu paragraph kế tiếp là heading hoặc end of chapter.
     """
-    paragraphs = []
+    raw_paras = []  # list of (text, ends_paragraph, is_heading)
     current = []
+    para_idx = 0
+    foreign_hits = 0
+    ch_label = f"chương {chapter_num:02d}" if chapter_num is not None else "chương ?"
+
+    def _clean_foreign(txt: str, loc: str) -> str:
+        nonlocal foreign_hits
+        cleaned, hits = filter_foreign_text(txt, location=loc)
+        foreign_hits += hits
+        return cleaned
+
     for line in lines[start:end]:
         stripped = line.strip()
         # Skip separator, html, image
@@ -651,13 +660,15 @@ def extract_chapter_text(lines: list, start: int, end: int, include_title: bool 
         if not stripped:
             # Dòng trống → kết thúc 1 paragraph
             if current:
-                paragraphs.append((" ".join(current), False))
+                para_idx += 1
+                raw_paras.append((" ".join(current), False, False))
                 current = []
             continue
         if stripped.startswith("#"):
             # Heading: kết thúc paragraph hiện tại, đánh dấu section end
             if current:
-                paragraphs.append((" ".join(current), True))
+                para_idx += 1
+                raw_paras.append((" ".join(current), True, False))
                 current = []
             heading = re.sub(r"^#+\s*", "", stripped)
             # Chuyển full-width parentheses → ASCII trước khi kiểm tra
@@ -671,7 +682,10 @@ def extract_chapter_text(lines: list, start: int, end: int, include_title: bool 
                 m_num = re.match(r"^(\d+)\s*[.:：]\s*(.+)$", heading)
                 if m_num:
                     heading = f"Chương {m_num.group(1)}: {m_num.group(2)}"
-                paragraphs.append((heading, False))
+                heading = prepare_text_for_tts(heading, slug=slug, extra_lexicon=extra_lexicon)
+                heading = _clean_foreign(heading, f"{ch_label}, tiêu đề")
+                if heading:
+                    raw_paras.append((heading, False, True))
             continue
         # Cleanup markdown
         text = cleanup_markdown(stripped)
@@ -680,31 +694,32 @@ def extract_chapter_text(lines: list, start: int, end: int, include_title: bool 
         # Bỏ qua dòng chỉ có dấu câu hoặc ký tự vô nghĩa cho TTS
         if re.match(r'^[\s"\'""\'\'!,.?…—–\-*~()（）\-–—\[\]【】{}]+$', text):
             continue
-        # Normalize số/ngày/tiền/viết tắt TRƯỚC khi tách câu/chunk
-        # (tránh cắt nhầm "3.5", "1.200.000", "v.v." thành hết câu giả)
-        text = normalize_by_sea_g2p(text)
-        # Chuẩn hóa văn bản tiếng Việt cho TTS (từ mượn + vietnormalizer nếu có)
-        text = normalize_vietnamese_text(text)
-        current.append(text)
+        # Chuẩn hoá + phát âm + số/ngày/tiền ĐÚNG 1 LẦN trước khi tách câu/chunk
+        text = prepare_text_for_tts(text, slug=slug, extra_lexicon=extra_lexicon)
+        text = _clean_foreign(text, f"{ch_label}, đoạn {para_idx + 1}")
+        if text and len(text) > 1 and not re.match(r'^[\s"\'""\'\'!,.?…—–\-*~()\[\]{}]+$', text):
+            current.append(text)
     # Paragraph cuối cùng → section end
     if current:
-        paragraphs.append((" ".join(current), True))
+        raw_paras.append((" ".join(current), True, False))
+
+    if stats is not None:
+        stats["foreign_hits"] = stats.get("foreign_hits", 0) + foreign_hits
 
     # Gộp paragraph ngắn (< 50 ký tự, thường là câu hội thoại đứng riêng) vào
     # paragraph liền TRƯỚC để model TTS có đủ ngữ cảnh — chunk 1 câu ngắn đứng
     # riêng khiến model hallucinate (bịa thêm nội dung dài / đọc lặp câu).
     # Không gộp vào heading (heading không phải câu đọc).
-    merged_paras = []
-    for p_text, p_end in paragraphs:
-        if merged_paras and len(p_text) < 50 and len(merged_paras[-1][0]) > 2 \
-                and not merged_paras[-1][0].startswith("Chương"):
-            prev_text, prev_end = merged_paras[-1]
-            merged_paras[-1] = (prev_text + " " + p_text, p_end or prev_end)
+    merged_paras = []  # list of (text, ends_paragraph, is_heading)
+    for p_text, p_end, p_is_heading in raw_paras:
+        if merged_paras and not p_is_heading and len(p_text) < 50 \
+                and len(merged_paras[-1][0]) > 2 and not merged_paras[-1][2]:
+            prev_text, prev_end, prev_h = merged_paras[-1]
+            merged_paras[-1] = (prev_text + " " + p_text, p_end or prev_end, prev_h)
         else:
-            merged_paras.append((p_text, p_end))
-    paragraphs = merged_paras
+            merged_paras.append((p_text, p_end, p_is_heading))
 
-    return paragraphs
+    return [(p_text, p_end) for p_text, p_end, _ in merged_paras]
 
 
 _ABBREVIATIONS = frozenset({
@@ -735,7 +750,7 @@ def _split_sentences(text: str) -> list:
     protected = text
     # Viết tắt multi-language — giữ nguyên dấu chấm
     protected = re.sub(
-        r"\b(mr|mrs|ms|dr|prof|sr|jr|st|vs|etc|vd|e\.g|i\.e|no|"
+        r"\b(mr|mrs|ms|dr|prof|sr|jr|st|vs|etc|vd|e\.g|i\.e|v\.v|no|"
         r"ks|ts|ths|cv|bs|ds|vân vân|pgs)\.(?=\s+\S)",
         r"\1<PROTECT>", protected, flags=re.IGNORECASE)
     # "thành phố." từ "TP." trước tên địa danh chữ thường
@@ -980,7 +995,24 @@ def smart_chunk(paragraphs: list, max_chars: int = MAX_CHARS) -> list:
     if not final and chunks:
         final = [chunks[0]]
 
-    return final
+    # Bảo đảm mọi chunk không vượt quá TTS_MAX_CHARS (ngay cả khi truyền max_chars lớn)
+    hard_cap = TTS_MAX_CHARS
+    bounded = []
+    for text, para_end in final:
+        if len(text) <= hard_cap:
+            bounded.append((text, para_end))
+            continue
+        rem = text
+        while len(rem) > hard_cap:
+            cut = rem.rfind(" ", 0, hard_cap - 1)
+            if cut <= hard_cap // 3:
+                cut = hard_cap - 1
+            bounded.append((_ensure_sentence_ending(rem[:cut].strip()), False))
+            rem = rem[cut:].strip()
+        if rem:
+            bounded.append((rem, para_end))
+
+    return bounded
 
 
 def find_nice_passage(paragraphs, min_chars=200, max_chars=800):
@@ -1039,21 +1071,25 @@ def _get_voice_gender(ref_path: str) -> str:
 
 def generate_chunk_audio(tts, voice_name, chunk, chunk_idx, total_chunks,
                          temperature=0.7, top_k=20, repetition_penalty=1.5,
-                         top_p=0.95):
+                         top_p=0.95, phoneme_dict: dict = None):
     """Generate audio cho 1 chunk với retry logic."""
     for attempt in range(1, MAX_RETRIES + 1):
         try:
             t0 = time.time()
+            # VieNeu v3 Turbo đã deprecated tham số `style` — phong cách đọc phụ thuộc hoàn toàn vào giọng mẫu
+            infer_kw = {}
+            if phoneme_dict:
+                infer_kw["phoneme_dict"] = phoneme_dict
             audio = tts.infer(
                 chunk,
                 voice=voice_name,
-                style="doc_truyen",
                 max_chars=TTS_MAX_CHARS,
                 temperature=temperature,
                 top_k=top_k,
                 repetition_penalty=repetition_penalty,
                 top_p=top_p,
                 apply_watermark=False,
+                **infer_kw,
             )
             elapsed = time.time() - t0
             audio = audio.squeeze()
@@ -1073,7 +1109,11 @@ def generate_chunk_audio(tts, voice_name, chunk, chunk_idx, total_chunks,
 
 
 def _audio_cache_signature(chunk: str, voice_name: str, temperature: float, top_k: int,
-                           repetition_penalty: float = 1.5, top_p: float = 0.95) -> str:
+                           repetition_penalty: float = 1.5, top_p: float = 0.95,
+                           ref_denoise: bool = False, ref_sha256: str = "",
+                           vieneu_version: str = None,
+                           phoneme_dict: dict = None) -> str:
+    ver = vieneu_version if vieneu_version is not None else get_vieneu_version()
     payload = json.dumps({
         "chunk": chunk,
         "voice": voice_name,
@@ -1083,6 +1123,10 @@ def _audio_cache_signature(chunk: str, voice_name: str, temperature: float, top_
         "top_p": top_p,
         "max_chars": TTS_MAX_CHARS,
         "sample_rate": SAMPLE_RATE,
+        "ref_denoise": bool(ref_denoise),
+        "ref_sha256": ref_sha256 or "",
+        "vieneu_version": ver,
+        "phoneme_dict": phoneme_dict or {},
     }, ensure_ascii=False, sort_keys=True).encode("utf-8")
     return hashlib.sha256(payload).hexdigest()
 
@@ -1114,51 +1158,112 @@ def _save_audio_cache(path: str, audio, signature: str) -> None:
     os.replace(temp_sig, path + ".sig")
 
 
-def _preprocess_chunk_text(text: str, slug: str = None) -> str:
-    """Chuẩn hoá text trước TTS: normalize + pronunciation.
+def _preprocess_chunk_text(text: str, slug: str = None, already_prepared: bool = False) -> str:
+    """Chuẩn hoá an toàn cho chunk trước TTS.
 
-    Thứ tự:
-      1. normalize_for_tts — xóa ký tự xấu, decode entities, limit repeats
-      2. apply_pronunciation — per-book overrides từ pronunciation.json
-         (chạy SAU _apply_pronounce để per-book luôn thắng DEFAULT_PRONOUNCE)
+    Nếu chunk chưa qua extract_chapter_text (already_prepared=False), chạy
+    prepare_text_for_tts đầy đủ. Nếu đã qua rồi, chỉ chạy normalize_for_tts
+    (idempotent, không áp phát âm 2 lần).
     """
-    out = normalize_for_tts(text)
-    out = apply_pronunciation(out, slug=slug)
-    return out
+    if already_prepared:
+        return normalize_for_tts(text)
+    return prepare_text_for_tts(text, slug=slug)
 
 
-def _load_book_pronunciation(slug: str) -> None:
-    """Load per-book pronunciation overrides vào _pronounce_map.
+def _reseed_for_retry(seed_val: int) -> None:
+    """Đổi seed RNG trước khi sinh lại chunk bị ASR nghi vấn."""
+    np.random.seed(seed_val % (2**31 - 1))
+    try:
+        import torch
+        torch.manual_seed(seed_val)
+        if torch.cuda.is_available():
+            torch.cuda.manual_seed_all(seed_val)
+    except Exception:
+        pass
 
-    Gọi TRƯỚC khi extract_chapter_text xử lý text để _apply_pronounce
-    dùng được per-book overrides.
-    """
-    if not slug:
-        return
-    from pronunciation import load_pronunciation_json
-    pron_path = os.path.join(PROJECT_ROOT, "working", "profile",
-                             f"{slug}-pronunciation.json")
-    book_dict = load_pronunciation_json(pron_path)
-    if book_dict:
-        _pronounce_map.update({k.lower(): v for k, v in book_dict.items()})
-        global _pronounce_sorted
-        _pronounce_sorted = sorted(_pronounce_map.keys(), key=len, reverse=True)
-        print(f"   📖 Đã nạp pronunciation per-book: {len(book_dict)} từ")
+
+def _evaluate_chunk_qa(audio, chunk_text: str, ref_emb, tts, asr_model_obj,
+                       cer_max: float, spk_sim_min: float) -> dict:
+    """Chạy ASR check + speaker similarity (C3) cho 1 chunk."""
+    from asr_check import check_chunk
+    qa = check_chunk(audio, SAMPLE_RATE, chunk_text, cer_max=cer_max, model=asr_model_obj)
+    if ref_emb is not None and hasattr(getattr(tts, "engine", None), "extract_speaker_emb"):
+        try:
+            emb = tts.engine.extract_speaker_emb(audio, SAMPLE_RATE)
+            sim = cosine_similarity(ref_emb, emb)
+            qa["spk_sim"] = round(sim, 4)
+            if sim < spk_sim_min:
+                qa["suspect"] = True
+                qa["reason"] = (qa["reason"] + "; " if qa["reason"] else "") + f"spk_sim={sim:.3f} < {spk_sim_min:.2f}"
+        except Exception:
+            pass
+    return qa
+
+
+def _resolve_voice_label(voice_arg: str | None, ref_path: str) -> str:
+    """Lấy tên voice thực tế (vd 'van_tinh') để lưu vào sidecar metadata."""
+    if voice_arg:
+        return str(voice_arg)
+    json_cand = ref_path.rsplit(".", 1)[0] + ".json"
+    if os.path.exists(json_cand):
+        try:
+            name = json.load(open(json_cand, "r", encoding="utf-8")).get("name")
+            if name:
+                return str(name)
+        except Exception:
+            pass
+    return os.path.basename(ref_path)
+
+
+def write_chapter_sidecar(
+    out_dir: str,
+    chapter_num: int,
+    *,
+    vi_md_sha256: str,
+    chapter_title: str,
+    chunks: list[dict],
+    voice: str,
+    ref_sha256: str,
+    vieneu_version: str | None = None,
+) -> str:
+    """Ghi sidecar `chXX.chunks.json` cạnh MP3 để `--scan` đối chiếu đúng văn bản & timestamp thật."""
+    os.makedirs(out_dir, exist_ok=True)
+    out_path = os.path.join(out_dir, f"ch{chapter_num:02d}.chunks.json")
+    payload = {
+        "vi_md_sha256": vi_md_sha256,
+        "chapter": int(chapter_num),
+        "chapter_title": chapter_title,
+        "vieneu_version": vieneu_version if vieneu_version is not None else get_vieneu_version(),
+        "voice": voice,
+        "ref_sha256": ref_sha256 or "",
+        "chunks": chunks,
+    }
+    tmp = out_path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(payload, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, out_path)
+    return out_path
 
 
 def generate_chapter_audio(tts, voice_name, chunks, chapter_num, temperature=0.7,
                            top_k=20, chunk_dir=None, force=False,
                            repetition_penalty=1.5, top_p=0.95,
-                           use_batch=False, batch_size=8, slug=None):
-    """Generate audio cho 1 chapter với cache kiểm tra được tham số.
+                           use_batch=False, batch_size=8, slug=None,
+                           preprocessed=True, ref_denoise=False, ref_sha256="",
+                           asr_check=False, asr_cer_max=0.15, asr_retries=2,
+                           spk_sim_min=0.70, asr_model=None, chapter_title="",
+                           phoneme_dict: dict = None,
+                           timings_out: list = None):
+    """Generate audio cho 1 chapter với cache kiểm tra được tham số + tuỳ chọn ASR QA (B2/C3).
 
     - use_batch=True (GPU): gom các chunk chưa cache thành nhóm, gọi infer_batch
       (static batching) — nhanh hơn nhiều lần so với infer từng chunk.
     - use_batch=False (CPU): generate từng chunk như cũ.
-    - slug: tên slug sách để load pronunciation overrides.
+    - asr_check=True: kiểm tra từng chunk bằng faster-whisper + speaker similarity,
+      sinh lại chunk nghi vấn tối đa ``asr_retries`` lần, giữ bản CER thấp nhất.
     """
-    # Preprocess: normalize + pronunciation cho mỗi chunk trước khi TTS
-    chunks = [(_preprocess_chunk_text(t, slug=slug), ep) for t, ep in chunks]
+    # Safety normalize (không áp phát âm 2 lần nếu chunks đã qua extract_chapter_text)
+    chunks = [(_preprocess_chunk_text(t, slug=slug, already_prepared=preprocessed), ep) for t, ep in chunks]
 
     raw_audio = [None] * len(chunks)
     total_gen_time = 0
@@ -1169,7 +1274,9 @@ def generate_chapter_audio(tts, voice_name, chunks, chapter_num, temperature=0.7
         if chunk_dir and not force:
             chunk_wav = os.path.join(chunk_dir, f"{i:04d}.wav")
             signature = _audio_cache_signature(chunk, voice_name, temperature, top_k,
-                                               repetition_penalty, top_p)
+                                               repetition_penalty, top_p,
+                                               ref_denoise=ref_denoise, ref_sha256=ref_sha256,
+                                               phoneme_dict=phoneme_dict)
             audio = _load_cached_audio(chunk_wav, chunk_wav + ".sig", signature)
             if audio is not None:
                 print(f"      [{i+1:3d}/{len(chunks)}] ⏭  dùng lại cache")
@@ -1181,17 +1288,20 @@ def generate_chapter_audio(tts, voice_name, chunks, chapter_num, temperature=0.7
     #    Chia to_gen thành các nhóm batch_size, mỗi nhóm infer xong in ngay
     #    (progress nhảy dần 1/60, 2/60... chứ không đợi hết chapter mới in).
     if use_batch and len(to_gen) > 1:
-        for g in range(0, len(to_gen), batch_size):
-            group = to_gen[g:g + batch_size]
+        pending_batch = list(to_gen)
+        for g in range(0, len(pending_batch), batch_size):
+            group = pending_batch[g:g + batch_size]
             texts = [c for _, c in group]
             g_idxs = [i for i, _ in group]
             t0 = time.time()
             try:
+                # VieNeu v3 Turbo đã deprecated tham số `style`
+                batch_kw = {"phoneme_dict": phoneme_dict} if phoneme_dict else {}
                 wavs = tts.infer_batch(
-                    texts, voice=voice_name, style="doc_truyen",
+                    texts, voice=voice_name,
                     temperature=temperature, top_k=top_k,
                     repetition_penalty=repetition_penalty, top_p=top_p,
-                    apply_watermark=False, batch_size=len(texts))
+                    apply_watermark=False, batch_size=len(texts), **batch_kw)
             except Exception as e:
                 print(f"   ⚠️  infer_batch lỗi ({e}) — fallback về infer từng chunk.")
                 wavs = None
@@ -1200,13 +1310,15 @@ def generate_chapter_audio(tts, voice_name, chunks, chapter_num, temperature=0.7
                 for idx, chunk in group:
                     audio, elapsed = generate_chunk_audio(
                         tts, voice_name, chunk, idx, len(chunks), temperature, top_k,
-                        repetition_penalty, top_p)
+                        repetition_penalty, top_p, phoneme_dict=phoneme_dict)
                     total_gen_time += elapsed
                     if chunk_dir:
                         _save_audio_cache(
                             os.path.join(chunk_dir, f"{idx:04d}.wav"), audio,
                             _audio_cache_signature(chunk, voice_name, temperature,
-                                                   top_k, repetition_penalty, top_p))
+                                                   top_k, repetition_penalty, top_p,
+                                                   ref_denoise=ref_denoise, ref_sha256=ref_sha256,
+                                                   phoneme_dict=phoneme_dict))
                     raw_audio[idx] = audio
                 continue
             elapsed = time.time() - t0
@@ -1219,38 +1331,149 @@ def generate_chapter_audio(tts, voice_name, chunks, chapter_num, temperature=0.7
                     _save_audio_cache(
                         os.path.join(chunk_dir, f"{idx:04d}.wav"), audio,
                         _audio_cache_signature(chunks[idx][0], voice_name, temperature,
-                                               top_k, repetition_penalty, top_p))
+                                               top_k, repetition_penalty, top_p,
+                                               ref_denoise=ref_denoise, ref_sha256=ref_sha256,
+                                               phoneme_dict=phoneme_dict))
                 raw_audio[idx] = audio
-            to_gen = [t for t in to_gen if raw_audio[t[0]] is None]
+        to_gen = [t for t in to_gen if raw_audio[t[0]] is None]
     for idx, chunk in to_gen:
         audio, elapsed = generate_chunk_audio(
             tts, voice_name, chunk, idx, len(chunks), temperature, top_k,
-            repetition_penalty, top_p)
+            repetition_penalty, top_p, phoneme_dict=phoneme_dict)
         total_gen_time += elapsed
         if chunk_dir:
             _save_audio_cache(
                 os.path.join(chunk_dir, f"{idx:04d}.wav"), audio,
                 _audio_cache_signature(chunk, voice_name, temperature, top_k,
-                                       repetition_penalty, top_p))
+                                       repetition_penalty, top_p,
+                                       ref_denoise=ref_denoise, ref_sha256=ref_sha256,
+                                       phoneme_dict=phoneme_dict))
         raw_audio[idx] = audio
+
+    # 2b. Vòng tự kiểm ASR + speaker similarity (B2 + C3) — chạy SAU batch, không phá batching
+    if asr_check and raw_audio:
+        from asr_check import get_asr_model, write_chapter_qa_report, write_summary_md
+        asr_obj = get_asr_model(model_name=asr_model)
+        ref_emb = None
+        try:
+            ref_emb = tts.get_preset_voice(voice_name).get("speaker_emb")
+        except Exception:
+            ref_emb = None
+
+        qa_records = []
+        cursor_s = 0.0
+        for i, (chunk_text, ends_para) in enumerate(chunks):
+            audio_i = raw_audio[i]
+            qa = _evaluate_chunk_qa(
+                audio_i, chunk_text, ref_emb, tts, asr_obj,
+                cer_max=asr_cer_max, spk_sim_min=spk_sim_min,
+            )
+            attempts = 1
+            best_audio = audio_i
+            best_qa = qa
+
+            if qa["suspect"] and asr_retries > 0:
+                print(f"      🔎 [ASR] chunk {i+1}/{len(chunks)} nghi vấn ({qa['reason']}) — thử lại tối đa {asr_retries} lần...")
+                for r in range(1, asr_retries + 1):
+                    delta = 0.1 if (r % 2 == 1) else -0.1
+                    r_temp = round(min(1.2, max(0.1, temperature + delta)), 2)
+                    _reseed_for_retry(int(time.time() * 1000) + i * 31 + r)
+                    t_r = time.time()
+                    try:
+                        retry_kw = {"phoneme_dict": phoneme_dict} if phoneme_dict else {}
+                        cand = tts.infer(
+                            chunk_text, voice=voice_name, max_chars=TTS_MAX_CHARS,
+                            temperature=r_temp, top_k=top_k,
+                            repetition_penalty=repetition_penalty, top_p=top_p,
+                            apply_watermark=False, **retry_kw,
+                        ).squeeze()
+                    except Exception as e:
+                        print(f"         ⚠️ retry {r} lỗi: {e}")
+                        continue
+                    total_gen_time += time.time() - t_r
+                    attempts += 1
+                    cand_qa = _evaluate_chunk_qa(
+                        cand, chunk_text, ref_emb, tts, asr_obj,
+                        cer_max=asr_cer_max, spk_sim_min=spk_sim_min,
+                    )
+                    # Giữ bản CER thấp nhất (hoà CER thì chọn spk_sim cao hơn)
+                    is_better = (
+                        cand_qa["cer"] < best_qa["cer"]
+                        or (cand_qa["cer"] == best_qa["cer"]
+                            and cand_qa.get("spk_sim", 0.0) > best_qa.get("spk_sim", 0.0))
+                    )
+                    if is_better:
+                        best_audio = cand
+                        best_qa = cand_qa
+                    if not best_qa["suspect"]:
+                        break
+
+                raw_audio[i] = best_audio
+                if chunk_dir:
+                    _save_audio_cache(
+                        os.path.join(chunk_dir, f"{i:04d}.wav"), best_audio,
+                        _audio_cache_signature(chunk_text, voice_name, temperature, top_k,
+                                               repetition_penalty, top_p,
+                                               ref_denoise=ref_denoise, ref_sha256=ref_sha256,
+                                               phoneme_dict=phoneme_dict),
+                    )
+                sim_str = f", spk_sim={best_qa['spk_sim']:.3f}" if "spk_sim" in best_qa else ""
+                print(f"         → chọn bản tốt nhất ({attempts} lần thử): CER={best_qa['cer']:.2%}{sim_str}")
+
+            dur_i = len(raw_audio[i]) / SAMPLE_RATE
+            is_sentence_end = ends_para or chunk_text.rstrip().endswith((".", "!", "?", '"', "…"))
+            gap_s = (SILENCE_PARA if is_sentence_end else SILENCE_BETWEEN) if i < len(chunks) - 1 else 0.0
+            rec = dict(best_qa)
+            rec.update({
+                "chunk_id": i,
+                "text": chunk_text,
+                "attempts": attempts,
+                "start_s": round(cursor_s, 2),
+                "end_s": round(cursor_s + dur_i, 2),
+            })
+            qa_records.append(rec)
+            cursor_s += dur_i + gap_s
+
+        if slug:
+            rep_path = write_chapter_qa_report(slug, chapter_num, chapter_title, qa_records)
+            sum_path = write_summary_md(slug)
+            avg_cer = sum(r["cer"] for r in qa_records) / max(1, len(qa_records))
+            n_sus = sum(1 for r in qa_records if r["suspect"])
+            print(f"   📋 ASR QA ch{chapter_num:02d}: CER TB={avg_cer:.2%}, suspect={n_sus}/{len(qa_records)} → {rep_path}")
+            print(f"      Tổng hợp: {sum_path}")
 
     # 3. Ghép: fade ngắn ở 2 đầu mỗi chunk (chống click), chèn silence theo loại
     #    ranh giới thật: hết câu/ngắt đoạn (dài) > cắt giữa câu (ngắn, gần như liền).
     combined = []
+    chunk_timings = []
+    sample_cursor = 0
     for i, audio in enumerate(raw_audio):
         # Fade out 2-3ms cuối + fade in 2-3ms đầu của chunk → âm kết thúc về 0
         # trước khi gặp silence → hết "click"/"pop" tại chỗ nối (không ảnh hưởng cảm nhận).
         audio = _edge_fade(audio, CROSSFADE_MS)
+        start_s = sample_cursor / SAMPLE_RATE
+        end_s = (sample_cursor + len(audio)) / SAMPLE_RATE
+        chunk_timings.append({
+            "chunk_id": i,
+            "text_after_prepare": chunks[i][0],
+            "start_s": round(start_s, 3),
+            "end_s": round(end_s, 3),
+        })
         combined.append(audio)
+        sample_cursor += len(audio)
         if i < len(raw_audio) - 1:
             chunk_text = chunks[i][0]
             ends_para = chunks[i][1]
             # Ngắt đoạn (heading/end) hoặc hết câu → nghỉ dài; cắt giữa câu → nghỉ ngắn
             is_sentence_end = ends_para or chunk_text.rstrip().endswith((".", "!", "?", '"', "…"))
             silence_dur = SILENCE_PARA if is_sentence_end else SILENCE_BETWEEN
-            combined.append(make_silence(silence_dur))
+            sil = make_silence(silence_dur)
+            combined.append(sil)
+            sample_cursor += len(sil)
     # Silence cuối chapter (tránh chuyển chapter đột ngột)
     combined.append(make_silence(SILENCE_CHAPTER_END))
+    if timings_out is not None:
+        timings_out[:] = chunk_timings
 
     final = np.concatenate(combined)
     # 4. Normalize toàn chapter (giữ nguyên dynamic range)
@@ -1384,7 +1607,11 @@ def _file_sha256(path: str) -> str:
 def audio_progress_metadata(voice: str, temperature: float, top_k: int,
                             bitrate: str, source_fingerprint: str,
                             repetition_penalty: float = 1.5, top_p: float = 0.95,
-                            music_files: list = None, music_volume: float = None) -> dict:
+                            music_files: list = None, music_volume: float = None,
+                            ref_denoise: bool = False, ref_sha256: str = "",
+                            vieneu_version: str = None,
+                            phoneme_dict: dict = None) -> dict:
+    ver = vieneu_version if vieneu_version is not None else get_vieneu_version()
     return {
         "voice": voice,
         "temperature": temperature,
@@ -1395,9 +1622,13 @@ def audio_progress_metadata(voice: str, temperature: float, top_k: int,
         "source_fingerprint": source_fingerprint,
         "max_chars": MAX_CHARS,
         "sample_rate": SAMPLE_RATE,
-        "pipeline_version": 5,
+        "pipeline_version": 7,
         "music_files": music_files or [],
         "music_volume": music_volume,
+        "ref_denoise": bool(ref_denoise),
+        "ref_sha256": ref_sha256 or "",
+        "vieneu_version": ver,
+        "phoneme_dict": phoneme_dict or {},
     }
 
 
@@ -1528,6 +1759,8 @@ def _create_tts(args) -> "object":
     - GPU (--gpu): dùng PyTorch/CUDA (model gốc fp32/bf16 + static batching).
     - CPU (mặc định): dùng ONNX Runtime int8 (nhanh, torch-free).
     """
+    configure_vieneu_logging()
+    _patch_torchaudio_load()
     import vieneu
     if args.gpu:
         import torch
@@ -1545,6 +1778,7 @@ def _create_tts(args) -> "object":
 
 
 def main():
+    configure_vieneu_logging()
     parser = argparse.ArgumentParser(description="Tạo audiobook từ -vi.md")
     parser.add_argument("--slug", help="Book slug (auto-detect nếu bỏ trống)")
     parser.add_argument("--chapter", type=int, nargs="+", help="Chapter cụ thể (vd: --chapter 1 2 3)")
@@ -1581,10 +1815,24 @@ def main():
                         help=f"Volume nhạc nền trung bình 0..1 (default: {MUSIC_VOLUME_DEFAULT})")
     parser.add_argument("--gpu", action="store_true",
                         help="Chạy TTS trên GPU (CUDA) — nhanh hơn nhiều nếu có NVIDIA. Mặc định: CPU/ONNX.")
-    parser.add_argument("--batch-size", type=int, default=8,
-                        help="Số chunk gộp mỗi forward khi chạy GPU (default: 8). Lớn hơn = nhanh hơn, tốn VRAM hơn.")
+    parser.add_argument("--batch-size", type=int, default=32,
+                        help="Số chunk gộp mỗi forward khi chạy GPU (default: 32). Lớn hơn = nhanh hơn, tốn VRAM hơn.")
     parser.add_argument("--threads", type=int, default=0,
                         help="Số intra-op threads cho ONNX/CPU (0 = mặc định engine). Chỉ áp dụng khi chạy CPU.")
+    parser.add_argument("--ref-denoise", choices=["auto", "on", "off"], default="auto",
+                        help="Khử nhiễu giọng mẫu khi enroll (auto=bật nếu chưa clean, on=luôn bật, off=tắt)")
+    parser.add_argument("--asr-check", action="store_true",
+                        help="Bật vòng tự kiểm ASR (faster-whisper) + độ giống giọng sau mỗi chunk (mặc định TẮT)")
+    parser.add_argument("--asr-cer-max", type=float, default=0.15,
+                        help="Ngưỡng CER tối đa trước khi sinh lại chunk (default: 0.15)")
+    parser.add_argument("--asr-retries", type=int, default=2,
+                        help="Số lần sinh lại tối đa cho chunk bị ASR nghi vấn (default: 2)")
+    parser.add_argument("--spk-sim-min", type=float, default=0.70,
+                        help="Ngưỡng cosine speaker_emb tối thiểu khi bật --asr-check (default: 0.70, hiệu chỉnh từ dữ liệu thật)")
+    parser.add_argument("--asr-model", default=None,
+                        help="Override tên model faster-whisper (mặc định: large-v3 GPU / small CPU)")
+    parser.add_argument("--out-dir", default=None,
+                        help="Ghi MP3 + sidecar chXX.chunks.json ra thư mục tuỳ chỉnh (dùng thử nghiệm, không ghi đè output/books/)")
     args = parser.parse_args()
 
     if args.pronounce_json:
@@ -1595,19 +1843,28 @@ def main():
     print(f"📖 Book: {slug}")
     print(f"   File: {vi_md}")
 
-    # Load per-book pronunciation overrides (nếu có)
-    _load_book_pronunciation(slug)
+    # Log nếu có per-book pronunciation JSON (cả thay chữ + phoneme_dict)
+    pron_path = os.path.join(PROJECT_ROOT, "working", "profile", f"{slug}-pronunciation.json")
+    book_pron = load_pronunciation_json(pron_path)
+    if book_pron:
+        print(f"   📖 Đã nạp pronunciation per-book: {len(book_pron)} từ")
+    phoneme_dict = load_phoneme_overrides(slug=slug, extra_path=args.pronounce_json)
+    if phoneme_dict:
+        print(f"   🔤 Đã nạp phoneme_dict: {len(phoneme_dict)} mục")
 
     # 2. Detect chapters
     chapters, all_lines = detect_chapters(vi_md)
     print(f"📑 Found {len(chapters)} chapters")
+
+    foreign_stats = {"foreign_hits": 0}
 
     # Sample mode: chỉ tạo 1 đoạn ngắn để test giọng
     if args.sample:
         print(f"\n🎤 Sample mode — tạo {args.sample_chars} ký tự từ chapter đầu tiên")
         ch = chapters[0]
         paragraphs = extract_chapter_text(all_lines, ch["line_start"], ch["line_end"],
-                                          include_title=args.read_titles)
+                                          include_title=args.read_titles, slug=slug,
+                                          chapter_num=ch["num"], stats=foreign_stats)
         passage = find_nice_passage(paragraphs, min_chars=200, max_chars=args.sample_chars)
         if not passage:
             print("❌ Không tìm thấy đoạn văn phù hợp")
@@ -1630,17 +1887,73 @@ def main():
             if not ref_path:
                 return
         voice_name = "active_voice"
-        tts.add_voice(voice_name, ref_path, description="Active voice for audiobook",
-                      gender=_get_voice_gender(ref_path), denoise=False)
+        ref_denoise = should_denoise_reference(ref_path, args.ref_denoise)
+        print(f"   🎙️ Reference denoise: {'BẬT' if ref_denoise else 'TẮT'} (--ref-denoise {args.ref_denoise})")
+        enroll_or_load_voice(tts, voice_name, ref_path, denoise=ref_denoise,
+                             description="Active voice for audiobook",
+                             gender=_get_voice_gender(ref_path))
 
         print("🎵 Generating...")
         t0 = time.time()
-        audio = tts.infer(passage, voice=voice_name, style="doc_truyen", max_chars=TTS_MAX_CHARS,
+        # VieNeu v3 Turbo đã deprecated tham số `style`
+        sample_kw = {"phoneme_dict": phoneme_dict} if phoneme_dict else {}
+        audio = tts.infer(passage, voice=voice_name, max_chars=TTS_MAX_CHARS,
                           temperature=args.temperature, top_k=args.top_k,
                           repetition_penalty=args.repetition_penalty, top_p=args.top_p,
-                          apply_watermark=False)
+                          apply_watermark=False, **sample_kw)
         elapsed = time.time() - t0
         audio = audio.squeeze()
+
+        if args.asr_check:
+            from asr_check import get_asr_model, write_chapter_qa_report, write_summary_md
+            asr_obj = get_asr_model(model_name=args.asr_model)
+            ref_emb = tts.get_preset_voice(voice_name).get("speaker_emb")
+            qa = _evaluate_chunk_qa(
+                audio, passage, ref_emb, tts, asr_obj,
+                cer_max=args.asr_cer_max, spk_sim_min=args.spk_sim_min,
+            )
+            attempts = 1
+            best_audio, best_qa = audio, qa
+            if qa["suspect"] and args.asr_retries > 0:
+                print(f"   🔎 [ASR sample] nghi vấn ({qa['reason']}) — thử lại tối đa {args.asr_retries} lần...")
+                for r in range(1, args.asr_retries + 1):
+                    delta = 0.1 if (r % 2 == 1) else -0.1
+                    r_temp = round(min(1.2, max(0.1, args.temperature + delta)), 2)
+                    _reseed_for_retry(int(time.time() * 1000) + r)
+                    cand = tts.infer(
+                        passage, voice=voice_name, max_chars=TTS_MAX_CHARS,
+                        temperature=r_temp, top_k=args.top_k,
+                        repetition_penalty=args.repetition_penalty, top_p=args.top_p,
+                        apply_watermark=False, **sample_kw,
+                    ).squeeze()
+                    attempts += 1
+                    cqa = _evaluate_chunk_qa(
+                        cand, passage, ref_emb, tts, asr_obj,
+                        cer_max=args.asr_cer_max, spk_sim_min=args.spk_sim_min,
+                    )
+                    if cqa["cer"] < best_qa["cer"] or (
+                        cqa["cer"] == best_qa["cer"] and cqa.get("spk_sim", 0.0) > best_qa.get("spk_sim", 0.0)
+                    ):
+                        best_audio, best_qa = cand, cqa
+                    if not best_qa["suspect"]:
+                        break
+                audio = best_audio
+            rec = dict(best_qa)
+            rec.update({
+                "chunk_id": 0,
+                "text": passage,
+                "attempts": attempts,
+                "start_s": 0.0,
+                "end_s": round(len(audio) / SAMPLE_RATE, 2),
+            })
+            rep_path = write_chapter_qa_report(
+                slug, ch["num"], f"[SAMPLE] {ch['title']}", [rec], file_name="sample.json"
+            )
+            sum_path = write_summary_md(slug)
+            sim_str = f" | spk_sim={best_qa['spk_sim']:.3f}" if "spk_sim" in best_qa else ""
+            print(f"   📋 ASR Sample QA: CER={best_qa['cer']:.2%}{sim_str} | {rep_path}")
+            print(f"      Tổng hợp: {sum_path}")
+
         # Normalize + fade (giống chapter mode để nghe nhất quán)
         audio = _normalize(audio, NORM_MASTER)
         audio = _apply_fade(audio)
@@ -1653,6 +1966,7 @@ def main():
         info = sf.info(wav_path)
         print(f"\n✅ Sample: {wav_path}")
         print(f"   Duration: {info.duration:.1f}s | Gen: {elapsed:.1f}s | RTF: {elapsed/info.duration:.2f}")
+        print(f"   🧹 Ký tự ngoại lai sót đã chặn (D2): {foreign_stats['foreign_hits']} cụm")
         return
 
     # Select which chapters to generate
@@ -1666,12 +1980,16 @@ def main():
     else:
         selected = chapters
 
-    # Output dir: output/books/<thư mục theo tên gốc>/audiobook/
+    # Output dir: output/books/<thư mục theo tên gốc>/audiobook/ (hoặc --out-dir để thử nghiệm)
     book_dir = find_book_dir(slug)
-    if not book_dir:
-        # Tạo mới nếu chưa có (sách mới): thư mục theo slug (sẽ được đặt tên gốc sau)
-        book_dir = os.path.join(PROJECT_ROOT, "output", "books", slug)
-    out_dir = os.path.join(book_dir, "audiobook")
+    custom_out_dir = bool(args.out_dir)
+    if custom_out_dir:
+        out_dir = os.path.abspath(args.out_dir)
+    else:
+        if not book_dir:
+            # Tạo mới nếu chưa có (sách mới): thư mục theo slug (sẽ được đặt tên gốc sau)
+            book_dir = os.path.join(PROJECT_ROOT, "output", "books", slug)
+        out_dir = os.path.join(book_dir, "audiobook")
     os.makedirs(out_dir, exist_ok=True)
 
     # Nhạc nền (music bed): resolve danh sách file dùng cho các chapter
@@ -1707,13 +2025,17 @@ def main():
         else:
             print(f"🎵 Nhạc nền: TỰ ĐỘNG theo nội dung (AI) — {len(avail)} bài có trong core/music/ (volume {music_volume:.0%})")
 
-    # 3. Load progress
-    progress = load_progress(slug)
-    completed = set(progress.get("completed_chapters", []))
+    # 3. Load progress (nếu dùng --out-dir thử nghiệm thì giữ nguyên progress thật của sách)
+    if custom_out_dir:
+        progress = {"slug": slug, "completed_chapters": [], "total_gen_time": 0, "total_audio_time": 0}
+        completed = set()
+    else:
+        progress = load_progress(slug)
+        completed = set(progress.get("completed_chapters", []))
 
     # Reconcile: dò file audio đã tồn tại trong output/ (resume cả khi mất progress JSON)
-    # Bỏ qua reconcile khi --force (muốn tạo lại từ đầu)
-    if not args.force:
+    # Bỏ qua reconcile khi --force hoặc khi --out-dir tuỳ chỉnh
+    if not args.force and not custom_out_dir:
         existing = reconcile_existing_outputs(slug)
         if existing:
             new_done = [n for n in existing if n not in completed]
@@ -1754,10 +2076,14 @@ def main():
         if not ref_path:
             return
     voice_name = "active_voice"
-    tts.add_voice(voice_name, ref_path,
-                  description="Active voice for audiobook",
-                  gender=_get_voice_gender(ref_path),
-                  denoise=False)
+    ref_denoise = should_denoise_reference(ref_path, args.ref_denoise)
+    print(f"   🎙️ Reference denoise: {'BẬT' if ref_denoise else 'TẮT'} (--ref-denoise {args.ref_denoise})")
+    ref_sha256, _ = enroll_or_load_voice(
+        tts, voice_name, ref_path,
+        denoise=ref_denoise,
+        description="Active voice for audiobook",
+        gender=_get_voice_gender(ref_path),
+    )
 
     source_fingerprint = _file_sha256(vi_md)
     current_metadata = audio_progress_metadata(
@@ -1765,7 +2091,9 @@ def main():
         args.temperature, args.top_k, args.bitrate,
         source_fingerprint,
         args.repetition_penalty, args.top_p,
-        music_files=music_files, music_volume=music_volume)
+        music_files=music_files, music_volume=music_volume,
+        ref_denoise=ref_denoise, ref_sha256=ref_sha256,
+        phoneme_dict=phoneme_dict)
     old_metadata = progress.get("audio_metadata")
     metadata_changed = bool(completed and old_metadata != current_metadata)
     if metadata_changed:
@@ -1779,7 +2107,8 @@ def main():
         else:
             selected = chapters
     progress["audio_metadata"] = current_metadata
-    save_progress(slug, progress)
+    if not custom_out_dir:
+        save_progress(slug, progress)
 
     # 5. Generate audio for each selected chapter
     # Khởi tạo từ progress cũ (cộng dồn khi resume)
@@ -1806,9 +2135,10 @@ def main():
         print(f"📑 Chapter {num:02d}: {title}")
         print(f"   Lines {start+1}-{end} ({end-start} lines)")
 
-        # Extract text (paragraph-aware)
+        # Extract text (paragraph-aware, chạy normalize + phát âm 1 lần + lọc ngoại lai D2)
         paragraphs = extract_chapter_text(all_lines, start, end,
-                                          include_title=args.read_titles)
+                                          include_title=args.read_titles, slug=slug,
+                                          chapter_num=num, stats=foreign_stats)
         total_chars = sum(len(p[0]) for p in paragraphs)
         print(f"   {len(paragraphs)} đoạn văn, {total_chars} ký tự")
 
@@ -1826,17 +2156,24 @@ def main():
         # Generate (có checkpoint từng chunk → resume nhanh khi bị gián đoạn)
         chunk_dir = _chapter_chunk_dir(slug, num)
         print(f"   🎵 Generating...")
+        chunk_timings = []
         try:
             audio, gen_time = generate_chapter_audio(
                 tts, voice_name, chunks, num,
                 temperature=args.temperature, top_k=args.top_k,
                 chunk_dir=chunk_dir, force=args.force,
                 repetition_penalty=args.repetition_penalty, top_p=args.top_p,
-                use_batch=args.gpu, batch_size=args.batch_size, slug=slug)
+                use_batch=args.gpu, batch_size=args.batch_size, slug=slug,
+                preprocessed=True, ref_denoise=ref_denoise, ref_sha256=ref_sha256,
+                asr_check=args.asr_check, asr_cer_max=args.asr_cer_max,
+                asr_retries=args.asr_retries, spk_sim_min=args.spk_sim_min,
+                asr_model=args.asr_model, chapter_title=title,
+                phoneme_dict=phoneme_dict, timings_out=chunk_timings)
         except Exception as e:
             print(f"   ❌ Failed at chapter {num}: {e}")
             print(f"   💾 Progress saved (chunk cache giữ lại để resume). Run again to resume.")
-            save_progress(slug, progress)
+            if not custom_out_dir:
+                save_progress(slug, progress)
             return
 
         # Trộn nhạc nền DƯỚI giọng đọc (music bed) nếu có
@@ -1886,6 +2223,15 @@ def main():
                                   bitrate=args.bitrate, title=mp3_title, album=album_name,
                                   track=num)
         final_path = mp3_path if mp3_path else wav_path
+        sidecar_path = write_chapter_sidecar(
+            out_dir, num,
+            vi_md_sha256=source_fingerprint,
+            chapter_title=title,
+            chunks=chunk_timings,
+            voice=_resolve_voice_label(args.voice, ref_path),
+            ref_sha256=ref_sha256,
+        )
+        print(f"   📌 Sidecar: {os.path.basename(sidecar_path)} ({len(chunk_timings)} chunks)")
         size_mb = os.path.getsize(final_path) / 1024 / 1024
         total_gen += gen_time
         total_audio += wav_duration
@@ -1916,7 +2262,8 @@ def main():
         progress["completed_chapters"] = sorted(completed)
         progress["total_gen_time"] = total_gen
         progress["total_audio_time"] = total_audio
-        save_progress(slug, progress)
+        if not custom_out_dir:
+            save_progress(slug, progress)
 
     # 6. Summary
     elapsed_total = time.time() - start_time
@@ -1929,6 +2276,7 @@ def main():
         print(f"   Lần này: {audio_this_run:.1f}s audio, {gen_this_run:.1f}s gen, RTF: {gen_this_run/audio_this_run:.2f}")
         print(f"   Tốc độ trung bình: {elapsed_total/60:.1f} phút wall-clock / {chapters_done_this_run} chapter")
     print(f"   Total size: {total_size:.1f} MB")
+    print(f"   🧹 Ký tự ngoại lai sót đã chặn (D2): {foreign_stats['foreign_hits']} cụm")
     print(f"   Output: {out_dir}")
     print(f"{'='*50}")
 
