@@ -362,6 +362,7 @@ def main():
         args.allow_partial, args.skip_missing,
     )
     output_file.write_text(result['merged'], encoding='utf-8')
+    post_dups = check_post_merge_duplicates(result['merged'], args.format)
 
     elapsed = time.time() - start_time
 
@@ -383,6 +384,37 @@ def main():
         print(f"\n  \u26a0\ufe0f {len(missing_all)} placeholder(s) inserted for missing chunks.")
     elif missing_all and args.skip_missing:
         print(f"\n  \u26a0\ufe0f {len(missing_all)} missing chunk(s) silently skipped.")
+
+    if post_dups:
+        print_post_merge_duplicate_warning(post_dups, args.book_name, output_file)
+
+
+def check_post_merge_duplicates(merged_text: str, fmt: str) -> list[dict]:
+    """Kiểm tra khối lặp dài (>= 300 ký tự) trên kết quả vừa merge (chỉ cảnh báo, không tự xoá)."""
+    qa_dir = str(Path(__file__).resolve().parent.parent / 'qa')
+    if qa_dir not in sys.path:
+        sys.path.insert(0, qa_dir)
+    from find_duplicate_passages import find_duplicates_in_text
+
+    return find_duplicates_in_text(
+        merged_text,
+        is_tamngu=(fmt == 'trilingual'),
+    )
+
+
+def print_post_merge_duplicate_warning(dups: list[dict], book_name: str, output_file: Path) -> None:
+    """In cảnh báo rõ khi phát hiện khối lặp sau merge."""
+    total_chars = sum(d.get('norm_chars', 0) for d in dups)
+    print(f"\n  \u26a0\ufe0f CẢNH BÁO LẶP VĂN BẢN SAU MERGE: Phát hiện {len(dups)} khối lặp (>= 300 ký tự, tổng {total_chars:,} ký tự) trong {output_file.name}")
+    for idx, d in enumerate(dups[:5], 1):
+        print(
+            f"     - Khối #{idx}: ~{d.get('norm_chars', 0)} ký tự | "
+            f"chương '{d.get('chapter1', '?')}' (dòng {d.get('line1_start', '?')}) "
+            f"vs '{d.get('chapter2', '?')}' (dòng {d.get('line2_start', '?')})"
+        )
+    if len(dups) > 5:
+        print(f"     ... và {len(dups) - 5} khối lặp khác.")
+    print(f"     → Hãy kiểm tra nguồn/chunk hoặc chạy: python scripts\\qa\\find_duplicate_passages.py --book {book_name} --draft-dedup (không tự xoá dữ liệu).")
 
 
 if __name__ == '__main__':

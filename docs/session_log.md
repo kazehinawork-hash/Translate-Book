@@ -1089,3 +1089,39 @@
 
 ### Git
 - Chưa commit.
+
+
+## 2026-12-08 (lần 9) — Dọn hết khối lặp toàn kho & thêm chốt chặn Extract / Merge / QA (`--apply`)
+
+### Đã làm
+- **Chẩn đoán A**: Kiểm tra toàn bộ 17 `working/extracted/*/raw.md` và trích lại 8 EPUB cũ vào `working/tmp/` (không phát hiện khối lặp mới từ extractor). Xác nhận nguồn lặp 2 cuốn còn lại:
+  - `zuo-yi-ge-gang-gang-hao-de-nu-zi-wan-qing` (`vi.md`/`tamngu.md`, 1 khối 333 ký tự): lặp tu từ sẵn trong nguyên tác EPUB (`OEBPS/text00032.html`), đi qua `chunk_015.json`.
+  - `zuo-yi-ge-you-feng-gu-de-nu-zi-wan-qing` (`vi.md`/`tamngu.md`, 4 khối 2.385/2.377 ký tự): `raw.md` không lặp, do `working/chunks/.../chunk-065.json` và `working/progress/.../chunk_065.json` đính thừa một mục `## Table of Contents` / `## Mục lục` sau `Lời bạt`.
+- **Sửa dữ liệu B (sao lưu vào `working/_archive/*_before_dedup_20261208.*`)**:
+  - `zuo-yi-ge-you-feng-gu-de-nu-zi-wan-qing`: xóa mục lục lặp cuối `chunk-065.json` & `chunk_065.json`, chạy lại `merge_chunks.py` tái tạo sạch `final/vi.md` và `final/tamngu.md` (`50` headings khớp nhau, 0 khối lặp).
+  - `zuo-yi-ge-gang-gang-hao-de-nu-zi-wan-qing`: rút gọn câu lặp lần 2 trong `chunk_015.json` và vá khớp `final/vi.md` + `final/tamngu.md` thành `"” Với tất cả bạn bè muốn trả thù, lời khuyên của tôi vẫn là ba điều trên."` (giữ nguyên toàn bộ 3 điều khuyên ở lần 1; 0 khối lặp; giữ nguyên tất cả heading).
+- **Chốt chặn tận gốc C**:
+  - `scripts/qa/find_duplicate_passages.py`: thêm cờ `--apply`, kiểm định `verify_dedup_safety()` (3 tiêu chí bắt buộc), mở rộng cắt trọn `<div class="tri-block">...</div>` cho `tamngu.md`, tự sao lưu `working/_archive/`.
+  - `scripts/output/merge_chunks.py` + `.opencode/command/dich.md`: tự động kiểm lặp và in cảnh báo sau merge (không tự xoá), đồng bộ hướng dẫn bước kiểm lặp.
+  - `scripts/process/post_extract_qc.py` + `scripts/pipeline/run_pipeline.py`: thêm `kiem_tra_raw_extractor_cu()` cảnh báo khi `raw.md` cũ hơn `07/12/2026` và thiếu ghi nhận dedup trong `extract_warnings.json`.
+  - Làm mới `working/qa/duplicate_passages.md` -> chip `"Có đoạn lặp"` trên Desktop (`BookWarningService.cs`) tự tắt khi tải lại.
+- **Kiểm chứng D**:
+  - `.venv\Scripts\python.exe scripts\qa\find_duplicate_passages.py --all`: **23 file, 0 khối lặp**.
+  - `.venv\Scripts\python.exe -m pytest tests --ignore=tests/audiobook`: **121 passed** (thêm `tests/test_find_duplicate_passages.py` và bổ sung `tests/test_merge_chunks.py`, `tests/test_post_extract_qc.py`).
+  - `working\venv-vieneu\Scripts\python.exe -m pytest tests/audiobook`: **67 passed**.
+  - `dotnet build desktop/TranslateBook.csproj -c Release`: **0 Error, 0 Warning**; `dotnet test desktop.Tests/TranslateBook.Tests.csproj -c Release`: **81 passed**.
+  - Xác nhận 548 MP3 trong `output/books/` và toàn bộ `working/qa_audio/` giữ nguyên mtime.
+
+### File đổi
+- `scripts/qa/find_duplicate_passages.py`, `scripts/output/merge_chunks.py`, `scripts/process/post_extract_qc.py`, `scripts/pipeline/run_pipeline.py`, `.opencode/command/dich.md`
+- `tests/test_find_duplicate_passages.py` (mới), `tests/test_merge_chunks.py`, `tests/test_post_extract_qc.py`
+- `working/chunks/zuo-yi-ge-you-feng-gu-de-nu-zi-wan-qing/chunk-065.json`, `working/progress/zuo-yi-ge-you-feng-gu-de-nu-zi-wan-qing/chunk_065.json`, `working/progress/zuo-yi-ge-gang-gang-hao-de-nu-zi-wan-qing/chunk_015.json`
+- `output/books/做一个刚刚好的女子  不攀附, 不将就 (晚情)/final/{vi,tamngu}.md`, `output/books/做一个有风骨的女子  不迎合, 不媚俗 (晚晴)/final/{vi,tamngu}.md`, `working/qa/duplicate_passages.md`
+- `docs/STATE.md` & `docs/session_log.md`
+
+### Còn dở
+- Chưa commit/push — chờ người dùng duyệt.
+- Lưu ý: `final/vi.md` của 2 cuốn Vãn Tình vừa được dọn sạch có mtime mới hơn các MP3 cũ (theo đúng ràng buộc không tạo lại audio), nên chip `"Văn bản mới hơn audio"` là đúng thực tế.
+
+### Git
+- Chưa commit.

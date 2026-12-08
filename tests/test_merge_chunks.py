@@ -116,3 +116,23 @@ class TestChapterHeadings:
         assert '## Chương 1' in result['merged']
         assert 'tri-block' in result['merged']
         assert result['merged'].count('page-break-before') == 1
+
+
+class TestPostMergeDuplicateWarning:
+    def test_warns_without_deleting_when_merged_has_duplicate(self, capsys):
+        from pathlib import Path
+        from merge_chunks import check_post_merge_duplicates, print_post_merge_duplicate_warning
+
+        para = (
+            "Đây là một đoạn văn bản mẫu dài vượt quá ngưỡng ba trăm ký tự chuẩn hoá dùng để kiểm tra cảnh báo sau bước merge "
+            "nhằm bảo đảm script merge_chunks luôn tự động phát hiện chính xác các khối văn bản lặp lại giữa nhiều chương sách "
+            "và chỉ in thông báo cảnh báo rõ ràng cho người sử dụng kiểm tra, tuyệt đối không tự động xoá nội dung dịch đã hợp nhất từ các chunk hoàn chỉnh."
+        )
+        merged = f"# Chương 1\n\n{para}\n\n# Chương 2\n\n{para}\n"
+        dups = check_post_merge_duplicates(merged, "bilingual")
+        assert len(dups) == 1
+        print_post_merge_duplicate_warning(dups, "test-book", Path("vi.md"))
+        out = capsys.readouterr().out
+        assert "CẢNH BÁO LẶP VĂN BẢN SAU MERGE" in out
+        assert "find_duplicate_passages.py --book test-book" in out
+        assert merged.count(para) == 2
