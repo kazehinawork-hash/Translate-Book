@@ -16,8 +16,10 @@ Ví dụ:
 
 import os
 import argparse
+import json
 import re
 import sys
+from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -164,6 +166,43 @@ def kiem_tra_khoi_lap(text: str, min_chars: int = 300) -> list[dict]:
     return find_duplicates_in_text(text, min_chars=min_chars, is_tamngu=False)
 
 
+EXTRACT_DEDUP_PATCH_DATE = datetime(2026, 12, 7, 0, 0, 0)
+
+
+def kiem_tra_raw_extractor_cu(
+    raw_path: Path,
+    patch_date: datetime = EXTRACT_DEDUP_PATCH_DATE,
+) -> str | None:
+    """Cảnh báo nếu raw.md cũ hơn ngày vá extractor (07/12/2026) và chưa ghi nhận dedup.
+
+    Chỉ đọc metadata và trả về thông điệp cảnh báo (nếu có), không ghi đè dữ liệu.
+    """
+    if not raw_path.exists():
+        return None
+    mtime_dt = datetime.fromtimestamp(raw_path.stat().st_mtime)
+    if mtime_dt >= patch_date:
+        return None
+
+    warn_path = raw_path.parent / "extract_warnings.json"
+    if warn_path.exists():
+        try:
+            warn_data = json.loads(warn_path.read_text(encoding="utf-8"))
+        except Exception:
+            warn_data = {}
+        has_dedup_record = isinstance(warn_data, dict) and (
+            "duplicate_blocks_removed" in warn_data
+            or "dedup_rolled_back" in warn_data
+            or "dedup_applied" in warn_data
+        )
+        if has_dedup_record and not warn_data.get("keep_duplicates"):
+            return None
+
+    return (
+        f"raw.md có thể được trích bằng extractor cũ — hãy trích lại "
+        f"(mtime={mtime_dt:%Y-%m-%d}, trước {patch_date:%d/%m/%Y})"
+    )
+
+
 def thong_ke(text: str) -> dict:
     """Thống kê cơ bản."""
     lines = text.splitlines()
@@ -198,6 +237,10 @@ def main():
     lap_ko_lien_tuc = kiem_tra_dong_lap_khong_lien_tuc(text, nguong=5)
     trong = kiem_tra_dong_trong(text)
     khoi_lap = kiem_tra_khoi_lap(text, min_chars=300)
+    canh_bao_raw_cu = kiem_tra_raw_extractor_cu(args.input)
+
+    if canh_bao_raw_cu:
+        print(f"[CẢNH BÁO] {canh_bao_raw_cu}", file=sys.stderr)
 
     # Tạo báo cáo
     bao_cao = []
@@ -212,6 +255,11 @@ def main():
     bao_cao.append(f"- Dòng trống: {stats['dong_rong']}")
     bao_cao.append(f"- Ký tự: {stats['ky_tu']:,}".replace(',', '.'))
     bao_cao.append("")
+
+    if canh_bao_raw_cu:
+        bao_cao.append("## ⚠️ Cảnh báo extractor cũ")
+        bao_cao.append(f"- ⚠️ {canh_bao_raw_cu}")
+        bao_cao.append("")
 
     # Mojibake
     bao_cao.append("## Mojibake")

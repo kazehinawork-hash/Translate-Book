@@ -66,3 +66,45 @@ def test_mojibake_only_blank_lines():
     """Chỉ dòng trống → không có mojibake (bỏ qua dòng trống)."""
     text = "\n\n\n\n"
     assert kiem_tra_mojibake(text) == []
+
+
+def test_legacy_raw_warning_without_dedup_record(tmp_path):
+    """raw.md cũ hơn 07/12/2026 và extract_warnings.json không ghi dedup → cảnh báo."""
+    import json
+    import os
+    from datetime import datetime
+    from post_extract_qc import kiem_tra_raw_extractor_cu
+
+    raw = tmp_path / "raw.md"
+    raw.write_text("# Chap 1\nHello\n", encoding="utf-8")
+    old_ts = datetime(2026, 9, 1, 10, 0, 0).timestamp()
+    os.utime(raw, (old_ts, old_ts))
+
+    (tmp_path / "extract_warnings.json").write_text(
+        json.dumps({"input": "a.epub"}), encoding="utf-8"
+    )
+    warn = kiem_tra_raw_extractor_cu(raw)
+    assert warn is not None
+    assert "raw.md có thể được trích bằng extractor cũ — hãy trích lại" in warn
+
+
+def test_legacy_raw_no_warning_when_dedup_recorded_or_recent(tmp_path):
+    """raw.md cũ nhưng extract_warnings.json có dedup, hoặc mtime mới → không cảnh báo."""
+    import json
+    import os
+    from datetime import datetime
+    from post_extract_qc import kiem_tra_raw_extractor_cu
+
+    raw = tmp_path / "raw.md"
+    raw.write_text("# Chap 1\nHello\n", encoding="utf-8")
+    old_ts = datetime(2026, 9, 1, 10, 0, 0).timestamp()
+    os.utime(raw, (old_ts, old_ts))
+    (tmp_path / "extract_warnings.json").write_text(
+        json.dumps({"dedup_rolled_back": False, "duplicate_blocks_removed": []}),
+        encoding="utf-8",
+    )
+    assert kiem_tra_raw_extractor_cu(raw) is None
+
+    new_ts = datetime(2026, 12, 8, 9, 0, 0).timestamp()
+    os.utime(raw, (new_ts, new_ts))
+    assert kiem_tra_raw_extractor_cu(raw) is None

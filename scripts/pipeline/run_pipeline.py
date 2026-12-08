@@ -90,13 +90,29 @@ def print_step(step: int, label: str, description: str):
 
 # ─── Các bước ─────────────────────────────────────────────────────────────
 
+def _warn_if_legacy_raw(raw_md: Path) -> None:
+    try:
+        proc_dir = str(SCRIPT_DIR.parent / 'process')
+        if proc_dir not in sys.path:
+            sys.path.insert(0, proc_dir)
+        from post_extract_qc import kiem_tra_raw_extractor_cu
+        msg = kiem_tra_raw_extractor_cu(raw_md)
+        if msg:
+            print(f"  \u26a0\ufe0f {msg}")
+    except Exception:
+        pass
+
+
 def step_extract(args, slug: str) -> Path | None:
     raw_md = PROJECT_ROOT / "working" / "extracted" / slug / "raw.md"
     raw_md.parent.mkdir(parents=True, exist_ok=True)
 
     if not args.input:
         print("  \u26a0\ufe0f B\u1ecf qua: kh\u00f4ng c\u00f3 --input")
-        return raw_md if raw_md.exists() else None
+        if raw_md.exists():
+            _warn_if_legacy_raw(raw_md)
+            return raw_md
+        return None
 
     ok = run_script('extract/mineru_extract.py', [
         '--input', str(args.input),
@@ -466,6 +482,9 @@ def main():
             sys.exit(1)
     else:
         print(f"  \u23ed B\u1ecf qua b\u01b0\u1edbc 1 (Extract)")
+        existing_raw = PROJECT_ROOT / "working" / "extracted" / slug / "raw.md"
+        if existing_raw.exists():
+            _warn_if_legacy_raw(existing_raw)
 
     # === STEP 2: QC ===
     if args.from_step <= 2 and args.to_step >= 2 and not args.skip_qc:
