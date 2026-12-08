@@ -1,0 +1,103 @@
+<ui:FluentWindow x:Class="TranslateBook.Views.Controls.AudioOverwriteConfirmDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+        Title="Xác nhận tạo Audiobook"
+        Width="540" SizeToContent="Height" ResizeMode="NoResize"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        WindowBackdropType="Acrylic" ExtendsContentIntoTitleBar="True" WindowCornerPreference="Round"
+        Background="Transparent"
+        TextOptions.TextFormattingMode="Display"
+        TextOptions.TextRenderingMode="ClearType">
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <ui:TitleBar Grid.Row="0" Title="Xác nhận tạo Audiobook" Icon="{ui:SymbolIcon Warning24}"
+                     ShowMinimize="False" ShowMaximize="False"/>
+
+        <Border Grid.Row="1" Margin="14,6,14,14" Padding="18,16" CornerRadius="12"
+                Background="{DynamicResource GlassElementBackground2Brush}"
+                BorderBrush="{DynamicResource GlassGradientBorderBrush}" BorderThickness="1">
+            <StackPanel>
+                <!-- Tiêu đề & tên sách -->
+                <TextBlock x:Name="TxtDialogHeading"
+                           Text="Sách này đã có file Audio"
+                           FontSize="16" FontWeight="Bold"
+                           Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                           AutomationProperties.Name="OverwriteDialogHeading"/>
+                <TextBlock x:Name="TxtBookTitle"
+                           FontSize="12.5" FontWeight="SemiBold" Margin="0,3,0,12"
+                           Foreground="{DynamicResource AccentFillColorDefaultBrush}"
+                           TextWrapping="Wrap"/>
+
+                <!-- Thông tin giọng & ghi chú khác giọng -->
+                <Border Padding="11,8" CornerRadius="8" Margin="0,0,0,10"
+                        Background="{DynamicResource GlassBackgroundBrush}"
+                        BorderBrush="{DynamicResource GlassElementBorderBrush}" BorderThickness="1">
+                    <StackPanel>
+                        <TextBlock x:Name="TxtTargetVoice" FontSize="12" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                                   TextWrapping="Wrap"/>
+                        <TextBlock x:Name="TxtVoiceComparison" FontSize="11.5" Margin="0,4,0,0"
+                                   Foreground="#FFB74D" TextWrapping="Wrap" Visibility="Collapsed"/>
+                    </StackPanel>
+                </Border>
+
+                <!-- Cảnh báo ghi đè chi tiết -->
+                <Border Padding="12,10" CornerRadius="8" Margin="0,0,0,12"
+                        Background="#1CEF5350" BorderBrush="#66EF5350" BorderThickness="1">
+                    <StackPanel>
+                        <TextBlock x:Name="TxtOverwriteWarning"
+                                   FontSize="12" Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                                   TextWrapping="Wrap" LineHeight="18"/>
+                        <CheckBox x:Name="ChkUnderstandOverwrite" Margin="0,10,0,0"
+                                  FontSize="11.5" FontWeight="SemiBold"
+                                  Foreground="#FF8A80"
+                                  Content="Tôi hiểu rủi ro ghi đè toàn bộ và chấp nhận mất các file MP3 cũ"
+                                  AutomationProperties.Name="ChkUnderstandOverwrite"/>
+                    </StackPanel>
+                </Border>
+
+                <!-- 3 lựa chọn rõ ràng -->
+                <StackPanel Margin="0,4,0,0">
+                    <ui:Button x:Name="BtnMissingOnly"
+                               Content="Chỉ tạo các chương còn thiếu"
+                               Icon="{ui:SymbolIcon CheckmarkCircle24}"
+                               Height="38" FontSize="12.5" FontWeight="SemiBold"
+                               HorizontalAlignment="Stretch" IsDefault="True"
+                               Style="{StaticResource InteractiveButtonPrimary}"
+                               Click="BtnMissingOnly_Click"
+                               AutomationProperties.Name="BtnMissingOnly"/>
+
+                    <Grid Margin="0,8,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="8"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+
+                        <Button x:Name="BtnOverwriteAll" Grid.Column="0"
+                                Content="Tạo lại toàn bộ (ghi đè)"
+                                Height="36" FontSize="12" FontWeight="SemiBold"
+                                IsEnabled="{Binding IsChecked, ElementName=ChkUnderstandOverwrite}"
+                                Style="{StaticResource GlassDangerButton}"
+                                Click="BtnOverwriteAll_Click"
+                                ToolTip="Tick xác nhận bên trên để bật nút Tạo lại toàn bộ (ghi đè)"
+                                AutomationProperties.Name="BtnOverwriteAll"/>
+
+                        <Button x:Name="BtnCancel" Grid.Column="2"
+                                Content="Huỷ" MinWidth="96" Height="36" Padding="14,0" FontSize="12"
+                                IsCancel="True"
+                                Style="{StaticResource GlassPlainButton}"
+                                Click="BtnCancel_Click"
+                                AutomationProperties.Name="BtnCancelOverwrite"/>
+                    </Grid>
+                </StackPanel>
+            </StackPanel>
+        </Border>
+    </Grid>
+</ui:FluentWindow>

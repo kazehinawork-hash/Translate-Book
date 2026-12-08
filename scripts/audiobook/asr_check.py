@@ -477,8 +477,29 @@ def _classify_error_severity(chunk_rec: dict[str, Any]) -> str:
     return "light"
 
 
-def qa_dir_for_slug(slug: str) -> str:
-    d = os.path.join(PROJECT_ROOT, "working", "qa_audio", slug)
+def resolve_qa_dir(
+    slug: str,
+    audio_dir_override: Optional[str] = None,
+    default_audio_dir: Optional[str] = None,
+    qa_dir_override: Optional[str] = None,
+) -> str:
+    """Xác định thư mục ghi báo cáo QA:
+    - Nếu qa_dir_override được truyền -> dùng trực tiếp.
+    - Nếu audio_dir_override khác thư mục audiobook mặc định -> ghi vào <audio_dir_override>/qa/.
+    - Mặc định -> working/qa_audio/<slug>/.
+    """
+    if qa_dir_override:
+        return os.path.abspath(qa_dir_override)
+    if audio_dir_override:
+        custom_abs = os.path.normcase(os.path.abspath(audio_dir_override))
+        default_abs = os.path.normcase(os.path.abspath(default_audio_dir)) if default_audio_dir else None
+        if default_abs is None or custom_abs != default_abs:
+            return os.path.join(os.path.abspath(audio_dir_override), "qa")
+    return os.path.join(PROJECT_ROOT, "working", "qa_audio", slug)
+
+
+def qa_dir_for_slug(slug: str, qa_dir_override: Optional[str] = None) -> str:
+    d = os.path.abspath(qa_dir_override) if qa_dir_override else os.path.join(PROJECT_ROOT, "working", "qa_audio", slug)
     os.makedirs(d, exist_ok=True)
     return d
 
@@ -495,9 +516,10 @@ def write_chapter_qa_report(
     sidecar_used: bool = False,
     mapped_to: Optional[str] = None,
     confirm_applied: Optional[bool] = None,
+    qa_dir_override: Optional[str] = None,
 ) -> str:
-    """Ghi working/qa_audio/<slug>/chXX.json (schema_version=3, phân biệt text_mismatch / text_changed / alignment_collapse / scan_artifact / asr_gap)."""
-    qa_dir = qa_dir_for_slug(slug)
+    """Ghi working/qa_audio/<slug>/chXX.json (hoặc qa_dir_override/chXX.json nếu thử nghiệm với --out-dir)."""
+    qa_dir = qa_dir_for_slug(slug, qa_dir_override=qa_dir_override)
     out_name = file_name or f"ch{chapter_num:02d}.json"
     out_path = os.path.join(qa_dir, out_name)
 
@@ -614,9 +636,9 @@ def write_chapter_qa_report(
     return out_path
 
 
-def write_summary_md(slug: str) -> str:
-    """Tổng hợp toàn bộ ch*.json / sample.json trong working/qa_audio/<slug>/ thành summary.md."""
-    qa_dir = qa_dir_for_slug(slug)
+def write_summary_md(slug: str, qa_dir_override: Optional[str] = None) -> str:
+    """Tổng hợp toàn bộ ch*.json / sample.json trong working/qa_audio/<slug>/ (hoặc qa_dir_override) thành summary.md."""
+    qa_dir = qa_dir_for_slug(slug, qa_dir_override=qa_dir_override)
     json_files = sorted(
         f for f in os.listdir(qa_dir)
         if f.endswith(".json") and (f.startswith("ch") or f == "sample.json")
@@ -2152,11 +2174,21 @@ def scan_book(
 
     vi_md, resolved_slug = find_vi_md(slug)
     book_dir = find_book_dir(resolved_slug)
-    audio_dir = os.path.abspath(audio_dir_override) if audio_dir_override else (
-        os.path.join(book_dir, "audiobook") if book_dir else None
-    )
+    default_audio_dir = os.path.join(book_dir, "audiobook") if book_dir else None
+    audio_dir = os.path.abspath(audio_dir_override) if audio_dir_override else default_audio_dir
     if not audio_dir or not os.path.isdir(audio_dir):
         raise FileNotFoundError(f"Không tìm thấy thư mục audiobook cho '{slug}'")
+
+    qa_dir_override: Optional[str] = None
+    if audio_dir_override:
+        resolved_custom_qa = resolve_qa_dir(
+            resolved_slug,
+            audio_dir_override=audio_dir_override,
+            default_audio_dir=default_audio_dir,
+        )
+        default_qa = os.path.join(PROJECT_ROOT, "working", "qa_audio", resolved_slug)
+        if os.path.normcase(os.path.abspath(resolved_custom_qa)) != os.path.normcase(os.path.abspath(default_qa)):
+            qa_dir_override = resolved_custom_qa
 
     vi_mtime = os.path.getmtime(vi_md) if os.path.exists(vi_md) else 0.0
     vi_sha256 = _file_sha256(vi_md) if os.path.exists(vi_md) else ""
@@ -2170,7 +2202,7 @@ def scan_book(
     bad_chapters: list[int] = []
     scanned = 0
     skipped = 0
-    qa_dir = qa_dir_for_slug(resolved_slug)
+    qa_dir = qa_dir_for_slug(resolved_slug, qa_dir_override=qa_dir_override)
 
     for mp3_num in target_nums:
         mp3_path = os.path.join(audio_dir, f"ch{mp3_num:02d}.mp3")
@@ -2264,6 +2296,7 @@ def scan_book(
             status=status, mismatch_info=mismatch_info,
             sidecar_used=bool(sidecar), mapped_to=mapped_to,
             confirm_applied=bool(confirm),
+            qa_dir_override=qa_dir_override,
         )
         rep_data = json.load(open(report_path, "r", encoding="utf-8"))
         if status in ("text_mismatch", "mapped"):
@@ -2287,7 +2320,7 @@ def scan_book(
         if on_chapter_done is not None:
             on_chapter_done(resolved_slug, mp3_num)
 
-    summary_path = write_summary_md(resolved_slug)
+    summary_path = write_summary_md(resolved_slug, qa_dir_override=qa_dir_override)
     print(f"\n📊 Đã quét {scanned} chương (skip checkpoint {skipped}) → {summary_path}")
 
     if fix and bad_chapters:

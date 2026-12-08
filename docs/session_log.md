@@ -1041,3 +1041,51 @@
 
 ### Git
 - Chưa commit — chờ người dùng duyệt.
+
+
+## 2026-12-08 (lần 7) — Sửa lỗi ghi đè ở nút "Tạo audio" & xử lý watermark resemble-perth
+
+### Đã làm
+- **Phần 1 — Sửa nút "Tạo audio" tránh ghi đè ngầm (`desktop/Services/AudioGenerationHelper.cs`, `AudioOverwriteConfirmDialog.xaml(.cs)`, `BookStatus.cs`, `MainViewModel.cs`, `MainViewModel.AudioUx.cs`, `AudioPage.xaml`)**:
+  - Sửa bug trong `GenerateFullAudiobookAsync` & `CreateBasicAudioAsync` (vốn truyền cứng `force: true` & log cứng `"force=TRUE"` làm ghi đè cả 50 MP3 đã có ở sách đủ chương như `做一个刚刚好的女子 不攀附`).
+  - Tạo hàm thuần `AudioGenerationHelper.DecideAudioGeneration` & `ResolveDialogSelection`: `0` MP3 chạy thẳng `force=false`; đã có MP3 (Cơ bản, hoặc Nâng cao khi bật `--force`) mở hộp thoại Liquid Glass 3 lựa chọn (`Chỉ tạo X chương còn thiếu` mặc định & vô hiệu hóa thành `"Không còn chương thiếu"` khi đủ, `Tạo lại toàn bộ (ghi đè)` chỉ bật sau khi tick `"Tôi hiểu..."`, `Huỷ`); ở Nâng cao khi tắt `--force`, `"Tạo audio"` chỉ tạo thiếu (`force=false`). Nút phụ `"Chỉ tạo các chương còn thiếu"` luôn truyền `force: false`.
+  - Đọc sidecar `chXX.chunks.json` trường `"voice"` (`DetectExistingSidecarVoices`) để hiển thị cảnh báo nếu giọng sắp dùng (`EffectiveAudioVoice`) khác giọng cũ. Thêm dòng gợi ý `BasicAudioActionHint` dưới nút `"Tạo audio"` chế độ Cơ bản (`"Sẽ tạo N chương còn thiếu"` / `"Đã đủ chương"` / `"Sẽ tạo mới toàn bộ M chương"`). Sửa log in giá trị `force` thật và mô tả chế độ rõ ràng.
+- **Phần 2 — Sửa watermark `perth` trong `working/venv-vieneu` (không đụng `.venv`)**:
+  - Backup `working/tmp/venv-vieneu-freeze-before-perth.txt`.
+  - Gỡ `perth 1.0.0`, cài `resemble-perth 1.0.1` và hạ `setuptools` `83.0.0 → 80.10.2` (`<81` để có `pkg_resources` cho `perth.perth_net`), giữ nguyên `torch 2.13.0+cu126`, `torchaudio 2.11.0+cu126`, `vieneu 3.8.6`.
+  - Chạy thực tế `vieneu.Vieneu(device='cuda:0')` xác nhận log `🔒 Audio watermarking initialized (Perth)` (`PerthImplicitWatermarker` nạp thành công, hết warning) và `pytest tests/audiobook -q` đạt **61 passed**.
+- **Kiểm chứng**:
+  - `dotnet build desktop/TranslateBook.csproj -c Release`: **0 Error, 0 Warning** (lưu ý `bin/Debug/TranslateBook.exe` đang bị khóa bởi PID 30700 đang mở sẵn của người dùng nên giữ nguyên, chạy test bằng `-c Release`).
+  - `dotnet test desktop.Tests/TranslateBook.Tests.csproj -c Release`: **78 passed, 0 failed** (`+11` tests/cases mới trong `desktop.Tests/AudioGenerationHelperTests.cs`).
+  - Chụp & kiểm tra trực quan qua WPF `RenderTargetBitmap` (do phiên nền không có desktop handle cho `PrintWindow`): `AudioPage` Cơ bản (`1400x900` & `1000x650`), `AudioOverwriteConfirmDialog` (cả thiếu chương `26/37` + khác giọng và đủ chương `43/43` vô hiệu nút thiếu + kiểm tick checkbox → chọn Huỷ). Đã xoá `working/tmp/ui_verify6/` và không ghi đè bất kỳ MP3 nào.
+
+### File đổi
+- `desktop/Services/AudioGenerationHelper.cs` (mới)
+- `desktop/Views/Controls/AudioOverwriteConfirmDialog.xaml` & `.xaml.cs` (mới)
+- `desktop/Models/BookStatus.cs`, `desktop/ViewModels/MainViewModel.cs`, `MainViewModel.AudioUx.cs`, `desktop/Views/AudioPage.xaml`
+- `desktop.Tests/AudioGenerationHelperTests.cs` (mới)
+- `working/venv-vieneu/` (`resemble-perth==1.0.1`, `setuptools==80.10.2`; freeze tại `working/tmp/venv-vieneu-freeze-before-perth.txt`)
+- `docs/STATE.md` & `docs/session_log.md`
+
+### Còn dở
+- Chưa commit/push — chờ người dùng duyệt.
+
+### Git
+- Chưa commit — chờ người dùng duyệt.
+
+
+## 2026-12-08 (lần 8) — Trị tận gốc lỗi lặp của Đắc Nhân Tâm + sửa hết RAM khi trộn nhạc
+
+### Đã làm
+- **Nguyên nhân gốc**: `working/extracted/dac-nhan-tam/raw.md` trích từ EPUB ngày 10/08 bằng extractor cũ (mỗi mục XHTML bị kẹp bản sao) → `vi.md` có 38 khối lặp (273.525 ký tự) → 43 MP3 tạo ngày 08/12 đọc lặp. Extractor đã vá từ 07/12 nhưng `raw.md` của sách này chưa được trích lại.
+- Trích lại EPUB bằng extractor mới (`301.144` ký tự, 63 cảnh báo lặp đã xử lý, 0 câu mất) và thay `raw.md` + `extract_warnings.json`; ghi đè `output/books/Đắc Nhân Tâm - Dale Carnegie/final/vi.md` bằng bản đã khử lặp (`0` khối lặp, đủ 43 heading, 7 câu "mất" chỉ là tiêu đề dính câu đầu). Sao lưu bản cũ: `working/_archive/dac-nhan-tam_vi_before_dedup_20261208.md`, `working/_archive/dac-nhan-tam_raw_before_reextract_20261208.md`.
+- **Chốt chặn mới** `check_vi_duplicates()` + cờ `--allow-duplicates` trong `scripts/audiobook/audiobook_long.py`: `vi.md` có tổng ký tự lặp >= 1000 thì thoát mã 3 (dưới mức đó chỉ cảnh báo). Test: `tests/audiobook/test_vi_duplicate_guard.py`. Thử thật: bản vi.md cũ bị chặn, bản mới qua.
+- **Sửa hết RAM trong `mix_music_bed`** (chương ~68 phút cấp phát 2,93 GiB): tính RMS và nội suy theo khối; kết quả số học giống hệt.
+
+### Còn dở
+- 43 MP3 Đắc Nhân Tâm vẫn là bản cũ (đọc lặp) — cần tạo lại toàn bộ bằng `vi.md` mới (ghi đè, nhiều giờ).
+- Rung Na-uy dừng ở ch18 (hết RAM, đã sửa) — chạy lại để làm tiếp.
+- 2 cuốn Vãn Tình còn khối lặp nhỏ (ch29 333 ký tự; mục lục ~2.385 ký tự).
+
+### Git
+- Chưa commit.

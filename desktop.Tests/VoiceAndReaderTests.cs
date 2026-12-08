@@ -24,7 +24,7 @@ public class VoiceAndReaderTests : IDisposable
     }
 
     [Fact]
-    public void VoiceRecommender_LoadsRealRepoVoices_AndRecommendsVanTinhV2()
+    public void VoiceRecommender_LoadsRealRepoVoices_AndRecommendsVanTinhV3()
     {
         var root = ProjectHelper.FindProjectRoot();
         var voicesDir = string.IsNullOrEmpty(root) ? "" : Path.Combine(root, "core", "voices");
@@ -32,13 +32,17 @@ public class VoiceAndReaderTests : IDisposable
             return;
 
         var profiles = VoiceRecommender.LoadProfilesFromDirectory(voicesDir);
-        Assert.Contains(profiles, p => p.Name == "van_tinh");
-        Assert.Contains(profiles, p => p.Name == "van_tinh_v2");
+        var v2 = profiles.Find(p => p.Name == "van_tinh_v2");
+        var v3 = profiles.Find(p => p.Name == "van_tinh_v3");
+        Assert.NotNull(v2);
+        Assert.NotNull(v3);
+        Assert.NotEqual(true, v2!.Recommended);
+        Assert.True(v3!.Recommended);
 
         var rec = VoiceRecommender.Recommend(profiles);
         Assert.NotNull(rec.Voice);
-        Assert.Equal("van_tinh_v2", rec.Voice!.Name);
-        Assert.Contains("Đã tách nền sạch", rec.Reason);
+        Assert.Equal("van_tinh_v3", rec.Voice!.Name);
+        Assert.Contains("Được đánh dấu khuyên dùng", rec.Reason);
     }
 
     [Fact]

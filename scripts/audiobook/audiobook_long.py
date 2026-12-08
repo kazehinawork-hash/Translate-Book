@@ -256,10 +256,17 @@ def mix_music_bed(voice, music_path, volume=MUSIC_VOLUME_DEFAULT,
     win = int(0.04 * sr)
     hop = int(0.02 * sr)
     n_frames = max(1, (dur - win) // hop + 1)
-    idx = np.arange(n_frames)[:, None] * hop + np.arange(win)
-    idx = np.minimum(idx, dur - 1)
-    frames = voice[idx].astype(np.float64)
-    rms = np.sqrt(np.mean(frames ** 2, axis=1) + 1e-12)
+    # Tính RMS theo lô để không cấp phát mảng (n_frames x win) float64 khổng lồ
+    # (chương dài ~2h có thể tới ~3 GiB -> ArrayMemoryError).
+    rms = np.empty(n_frames, dtype=np.float64)
+    _batch = 4096
+    _off = np.arange(win)
+    for _s in range(0, n_frames, _batch):
+        _e = min(_s + _batch, n_frames)
+        _idx = np.arange(_s, _e)[:, None] * hop + _off
+        _idx = np.minimum(_idx, dur - 1)
+        _fr = voice[_idx].astype(np.float64)
+        rms[_s:_e] = np.sqrt(np.mean(_fr ** 2, axis=1) + 1e-12)
     thr = np.percentile(rms, 15)
     peak = np.percentile(rms, 99)
     v = np.clip((rms - thr) / (peak - thr + 1e-9), 0, 1)
@@ -291,7 +298,13 @@ def mix_music_bed(voice, music_path, volume=MUSIC_VOLUME_DEFAULT,
     amp = volume * (min_ratio + (max_ratio - min_ratio) * duck_smooth * amp_rise)
 
     # 5. Up-sample envelope về sample rate + làm mượt (fftconvolve nhanh)
-    amp_up = np.interp(np.arange(dur), np.arange(len(amp)) * hop, amp).astype(np.float32)
+    # Nội suy theo khối để tránh mảng float64 độ dài cả chương (hàng GiB ở chương rất dài).
+    _xp = np.arange(len(amp)) * hop
+    amp_up = np.empty(dur, dtype=np.float32)
+    _blk = 4_000_000
+    for _s in range(0, dur, _blk):
+        _e = min(_s + _blk, dur)
+        amp_up[_s:_e] = np.interp(np.arange(_s, _e), _xp, amp)
     k = max(1, int(sr * MUSIC_ENV_MS / 1000))
     kernel = np.ones(k, dtype=np.float32) / k
     if fftconvolve is not None:
@@ -300,8 +313,9 @@ def mix_music_bed(voice, music_path, volume=MUSIC_VOLUME_DEFAULT,
         amp_smooth = np.convolve(amp_up, kernel, mode="same").astype(np.float32)
 
     # 6. Trộn: nhạc * envelope + giọng, chống clip, giữ độ to giọng
-    music_bed = music_loop * amp_smooth
-    mixed = voice + music_bed
+    music_loop *= amp_smooth  # tại chỗ, đỡ thêm một bản sao toàn chương
+    mixed = voice + music_loop
+    del music_loop
     voice_peak = np.max(np.abs(voice)) + 1e-9
     mix_peak = np.max(np.abs(mixed)) + 1e-9
     if mix_peak > voice_peak:
@@ -346,6 +360,31 @@ def find_book_dir(slug: str = None) -> str | None:
     if slug is None and len(found) == 1:
         return found[0]
     return None
+
+
+DUP_BLOCK_MIN_CHARS = 300      # khối lặp tối thiểu (cùng ngưỡng find_duplicate_passages.py)
+DUP_ABORT_TOTAL_CHARS = 1000   # tổng ký tự lặp từ mức này trở lên thì dừng, dưới mức này chỉ cảnh báo
+
+
+def check_vi_duplicates(vi_md_path: str) -> tuple[bool, str]:
+    """Kiểm vi.md có khối văn bản lặp dài không. Trả (ok, thông điệp).
+
+    ok=False khi tổng ký tự lặp >= DUP_ABORT_TOTAL_CHARS. Không bao giờ ném lỗi: nếu
+    không kiểm được thì cho qua (ok=True) để không chặn nhầm.
+    """
+    try:
+        sys.path.insert(0, os.path.join(PROJECT_ROOT, "scripts", "qa"))
+        from find_duplicate_passages import find_duplicates_in_text  # type: ignore
+        with open(vi_md_path, "r", encoding="utf-8") as f:
+            text = f.read()
+        found = find_duplicates_in_text(text, min_chars=DUP_BLOCK_MIN_CHARS)
+    except Exception as e:  # noqa: BLE001
+        return True, f"   ⚠️  Không kiểm được khối lặp trong vi.md ({e}) — bỏ qua."
+    if not found:
+        return True, ""
+    total = sum(int(d.get("norm_chars", 0) or 0) for d in found)
+    msg = f"   ⚠️  vi.md có {len(found)} khối văn bản lặp (>= {DUP_BLOCK_MIN_CHARS} ký tự, tổng ~{total} ký tự) — audio sẽ đọc lặp."
+    return total < DUP_ABORT_TOTAL_CHARS, msg
 
 
 def find_vi_md(slug: str = None) -> tuple:
@@ -1245,6 +1284,22 @@ def write_chapter_sidecar(
     return out_path
 
 
+def resolve_audiobook_qa_dir(
+    slug: str,
+    out_dir: str,
+    book_dir: str | None,
+    custom_out_dir: bool,
+) -> str | None:
+    """Khi --out-dir trỏ ra ngoài thư mục audiobook mặc định của sách, chuyển báo cáo QA sang <out-dir>/qa/
+    để không ghi đè bản ghi thật ở working/qa_audio/<slug>/. Trả None nếu dùng thư mục mặc định."""
+    if not custom_out_dir:
+        return None
+    default_dir = os.path.join(book_dir, "audiobook") if book_dir else os.path.join(PROJECT_ROOT, "output", "books", slug, "audiobook")
+    if os.path.normcase(os.path.abspath(out_dir)) != os.path.normcase(os.path.abspath(default_dir)):
+        return os.path.join(os.path.abspath(out_dir), "qa")
+    return None
+
+
 def generate_chapter_audio(tts, voice_name, chunks, chapter_num, temperature=0.7,
                            top_k=20, chunk_dir=None, force=False,
                            repetition_penalty=1.5, top_p=0.95,
@@ -1253,7 +1308,8 @@ def generate_chapter_audio(tts, voice_name, chunks, chapter_num, temperature=0.7
                            asr_check=False, asr_cer_max=0.15, asr_retries=2,
                            spk_sim_min=0.70, asr_model=None, chapter_title="",
                            phoneme_dict: dict = None,
-                           timings_out: list = None):
+                           timings_out: list = None,
+                           qa_dir_override: str | None = None):
     """Generate audio cho 1 chapter với cache kiểm tra được tham số + tuỳ chọn ASR QA (B2/C3).
 
     - use_batch=True (GPU): gom các chunk chưa cache thành nhóm, gọi infer_batch
@@ -1435,8 +1491,11 @@ def generate_chapter_audio(tts, voice_name, chunks, chapter_num, temperature=0.7
             cursor_s += dur_i + gap_s
 
         if slug:
-            rep_path = write_chapter_qa_report(slug, chapter_num, chapter_title, qa_records)
-            sum_path = write_summary_md(slug)
+            rep_path = write_chapter_qa_report(
+                slug, chapter_num, chapter_title, qa_records,
+                qa_dir_override=qa_dir_override,
+            )
+            sum_path = write_summary_md(slug, qa_dir_override=qa_dir_override)
             avg_cer = sum(r["cer"] for r in qa_records) / max(1, len(qa_records))
             n_sus = sum(1 for r in qa_records if r["suspect"])
             print(f"   📋 ASR QA ch{chapter_num:02d}: CER TB={avg_cer:.2%}, suspect={n_sus}/{len(qa_records)} → {rep_path}")
@@ -1833,6 +1892,8 @@ def main():
                         help="Override tên model faster-whisper (mặc định: large-v3 GPU / small CPU)")
     parser.add_argument("--out-dir", default=None,
                         help="Ghi MP3 + sidecar chXX.chunks.json ra thư mục tuỳ chỉnh (dùng thử nghiệm, không ghi đè output/books/)")
+    parser.add_argument("--allow-duplicates", action="store_true",
+                        help="Vẫn tạo audio dù vi.md có khối văn bản lặp lớn (mặc định: dừng để khỏi đọc lặp)")
     args = parser.parse_args()
 
     if args.pronounce_json:
@@ -1842,6 +1903,15 @@ def main():
     vi_md, slug = find_vi_md(args.slug)
     print(f"📖 Book: {slug}")
     print(f"   File: {vi_md}")
+
+    # 1b. Chốt chặn: vi.md có khối lặp lớn -> audio sẽ đọc lặp (nguồn lỗi gốc của Đắc Nhân Tâm)
+    dup_ok, dup_msg = check_vi_duplicates(vi_md)
+    if dup_msg:
+        print(dup_msg)
+    if not dup_ok and not args.allow_duplicates:
+        print("❌ Dừng tạo audio. Sửa vi.md (python scripts/qa/find_duplicate_passages.py --book "
+              f"{slug} --draft-dedup) hoặc chạy lại kèm --allow-duplicates nếu chấp nhận.")
+        sys.exit(3)
 
     # Log nếu có per-book pronunciation JSON (cả thay chữ + phoneme_dict)
     pron_path = os.path.join(PROJECT_ROOT, "working", "profile", f"{slug}-pronunciation.json")
@@ -1946,10 +2016,13 @@ def main():
                 "start_s": 0.0,
                 "end_s": round(len(audio) / SAMPLE_RATE, 2),
             })
+            sample_qa_dir = os.path.join(os.path.abspath(args.out_dir), "qa") if args.out_dir else None
             rep_path = write_chapter_qa_report(
-                slug, ch["num"], f"[SAMPLE] {ch['title']}", [rec], file_name="sample.json"
+                slug, ch["num"], f"[SAMPLE] {ch['title']}", [rec],
+                file_name="sample.json",
+                qa_dir_override=sample_qa_dir,
             )
-            sum_path = write_summary_md(slug)
+            sum_path = write_summary_md(slug, qa_dir_override=sample_qa_dir)
             sim_str = f" | spk_sim={best_qa['spk_sim']:.3f}" if "spk_sim" in best_qa else ""
             print(f"   📋 ASR Sample QA: CER={best_qa['cer']:.2%}{sim_str} | {rep_path}")
             print(f"      Tổng hợp: {sum_path}")
@@ -1991,6 +2064,7 @@ def main():
             book_dir = os.path.join(PROJECT_ROOT, "output", "books", slug)
         out_dir = os.path.join(book_dir, "audiobook")
     os.makedirs(out_dir, exist_ok=True)
+    qa_dir_override = resolve_audiobook_qa_dir(slug, out_dir, book_dir, custom_out_dir)
 
     # Nhạc nền (music bed): resolve danh sách file dùng cho các chapter
     music_files = []
@@ -2168,7 +2242,8 @@ def main():
                 asr_check=args.asr_check, asr_cer_max=args.asr_cer_max,
                 asr_retries=args.asr_retries, spk_sim_min=args.spk_sim_min,
                 asr_model=args.asr_model, chapter_title=title,
-                phoneme_dict=phoneme_dict, timings_out=chunk_timings)
+                phoneme_dict=phoneme_dict, timings_out=chunk_timings,
+                qa_dir_override=qa_dir_override)
         except Exception as e:
             print(f"   ❌ Failed at chapter {num}: {e}")
             print(f"   💾 Progress saved (chunk cache giữ lại để resume). Run again to resume.")

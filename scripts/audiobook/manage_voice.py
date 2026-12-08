@@ -870,6 +870,7 @@ def set_active(name: str):
             json.dump(meta, f, ensure_ascii=False, indent=2)
 
     info = sf.info(ACTIVE_WAV)
+    m = analyze_reference(ACTIVE_WAV)
     print(f"✅ Active voice: {name}")
     print(f"   File: {ACTIVE_WAV}")
     print(f"   Duration: {info.duration:.1f}s (effective: {m['effective_duration']:.1f}s), {info.samplerate} Hz")

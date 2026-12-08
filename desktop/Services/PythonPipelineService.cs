@@ -362,11 +362,21 @@ public class PythonPipelineService
         }
         else if (!string.IsNullOrWhiteSpace(chapters))
         {
-            var parts = chapters.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length > 0)
+            var parsedNums = AudioGenerationHelper.ParseChapterNumbers(chapters);
+            if (parsedNums.Count > 0)
             {
                 args.Add("--chapter");
-                args.AddRange(parts);
+                foreach (var n in parsedNums)
+                    args.Add(n.ToString(CultureInfo.InvariantCulture));
+            }
+            else
+            {
+                var parts = chapters.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length > 0)
+                {
+                    args.Add("--chapter");
+                    args.AddRange(parts);
+                }
             }
         }
 
