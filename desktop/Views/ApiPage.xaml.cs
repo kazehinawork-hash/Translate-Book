@@ -15,7 +15,6 @@ public partial class ApiPage : Page
     }
 
     private bool _isUpdatingKeyProgrammatically = false;
-    private bool _isApiKeyPlainVisible = false;
 
     private void Page_Loaded(object sender, RoutedEventArgs e)
     {
@@ -40,13 +39,12 @@ public partial class ApiPage : Page
         try
         {
             if (ApiKeyBox != null) ApiKeyBox.Password = key;
-            if (ApiKeyPlainBox != null) ApiKeyPlainBox.Text = key;
 
             if (KeyStatusText != null)
             {
                 if (!string.IsNullOrWhiteSpace(key))
                 {
-                    KeyStatusText.Text = "● Đã lưu API key (đang được mã hóa bảo mật). Nhập key mới nếu muốn thay đổi.";
+                    KeyStatusText.Text = "● Đã lưu API key. Nhập key mới nếu muốn thay đổi.";
                     KeyStatusText.Foreground = (Brush)FindResource("AccentFillColorDefaultBrush");
                 }
                 else
@@ -62,59 +60,9 @@ public partial class ApiPage : Page
         }
     }
 
-    private void ToggleApiKeyVisibility_Click(object sender, RoutedEventArgs e)
-    {
-        _isApiKeyPlainVisible = !_isApiKeyPlainVisible;
-        if (_isApiKeyPlainVisible)
-        {
-            ApiKeyPlainBox.Text = ApiKeyBox.Password;
-            ApiKeyPlainBox.Visibility = Visibility.Visible;
-            ApiKeyBox.Visibility = Visibility.Collapsed;
-            EyeIcon.Symbol = Wpf.Ui.Controls.SymbolRegular.EyeOff24;
-            ApiKeyPlainBox.Focus();
-            ApiKeyPlainBox.CaretIndex = ApiKeyPlainBox.Text.Length;
-        }
-        else
-        {
-            ApiKeyBox.Password = ApiKeyPlainBox.Text;
-            ApiKeyBox.Visibility = Visibility.Visible;
-            ApiKeyPlainBox.Visibility = Visibility.Collapsed;
-            EyeIcon.Symbol = Wpf.Ui.Controls.SymbolRegular.Eye24;
-            ApiKeyBox.Focus();
-        }
-    }
-
-    private void ApiKeyPlainBox_TextChanged(object sender, TextChangedEventArgs e)
-    {
-        if (_isUpdatingKeyProgrammatically) return;
-
-        _isUpdatingKeyProgrammatically = true;
-        try
-        {
-            ApiKeyBox.Password = ApiKeyPlainBox.Text;
-        }
-        finally
-        {
-            _isUpdatingKeyProgrammatically = false;
-        }
-
-        OnApiKeyUpdated(ApiKeyPlainBox.Text);
-    }
-
     private void ApiKeyBox_PasswordChanged(object sender, RoutedEventArgs e)
     {
         if (_isUpdatingKeyProgrammatically) return;
-
-        _isUpdatingKeyProgrammatically = true;
-        try
-        {
-            ApiKeyPlainBox.Text = ApiKeyBox.Password;
-        }
-        finally
-        {
-            _isUpdatingKeyProgrammatically = false;
-        }
-
         OnApiKeyUpdated(ApiKeyBox.Password);
     }
 
@@ -146,12 +94,7 @@ public partial class ApiPage : Page
 
     private string GetCurrentApiKey()
     {
-        var key = _isApiKeyPlainVisible ? ApiKeyPlainBox?.Text : ApiKeyBox?.Password;
-        if (string.IsNullOrWhiteSpace(key))
-            key = ApiKeyBox?.Password;
-        if (string.IsNullOrWhiteSpace(key))
-            key = ApiKeyPlainBox?.Text;
-        return key?.Trim() ?? "";
+        return ApiKeyBox?.Password?.Trim() ?? "";
     }
 
     private void FetchModels_Click(object sender, RoutedEventArgs e)

@@ -38,12 +38,27 @@ public partial class BooksPage : Page
 
         if (DataContext is ViewModels.MainViewModel vm)
         {
-            if (vm.InputBooks.Count == 0 && vm.OutputBooks.Count == 0)
+            if (OutputScrollViewer != null && OutputScrollViewer.ActualWidth > 0)
             {
-                vm.LoadBooks();
+                vm.OutputColumns = ComputeOutputColumns(OutputScrollViewer.ActualWidth);
+            }
+            if (!vm.HasLoadedBooksOnce && !vm.IsLoadingBooks && vm.InputBooks.Count == 0 && vm.OutputBooks.Count == 0)
+            {
+                vm.LoadBooksSafe();
             }
             ApplySearchFilter(vm.GlobalSearchQuery ?? "");
         }
+    }
+
+    private static int ComputeOutputColumns(double width)
+        => width >= 780 ? 3 : (width >= 480 ? 2 : 1);
+
+    private void OutputScrollViewer_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (!e.WidthChanged || DataContext is not ViewModels.MainViewModel vm) return;
+        int cols = ComputeOutputColumns(e.NewSize.Width);
+        if (vm.OutputColumns != cols)
+            vm.OutputColumns = cols;
     }
 
     private void OnGlobalSearchQueryChanged(string query)
@@ -73,16 +88,9 @@ public partial class BooksPage : Page
             }
         }
 
-        if (OutputItemsControl?.ItemsSource != null)
+        if (DataContext is ViewModels.MainViewModel vm)
         {
-            ICollectionView outputView = CollectionViewSource.GetDefaultView(OutputItemsControl.ItemsSource);
-            if (outputView != null)
-            {
-                if (string.IsNullOrEmpty(searchText))
-                    outputView.Filter = null;
-                else
-                    outputView.Filter = item => Matches(item, searchText);
-            }
+            vm.OutputSearchText = searchText;
         }
     }
 

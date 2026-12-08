@@ -92,39 +92,15 @@
                             </ComboBox>
                         </StackPanel>
 
-                        <!-- Nhập API Key + Nút ẩn/hiện mật khẩu -->
+                        <!-- Nhập API Key (dùng sẵn nút hiện mật khẩu RevealButtonEnabled của PasswordBox) -->
                         <StackPanel Grid.Column="2">
                             <TextBlock Text="Mã truy cập bí mật (API Key)" FontSize="12" FontWeight="SemiBold"
                                        Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,6"/>
-                            <Grid>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-
-                                <!-- PasswordBox khi đang ẩn -->
-                                <ui:PasswordBox x:Name="ApiKeyBox" Grid.Column="0" Height="36"
-                                                PasswordChanged="ApiKeyBox_PasswordChanged"
-                                                PlaceholderText="Nhập API key mới..."
-                                                ToolTip="API key được bảo mật và lưu cục bộ trên máy tính"/>
-
-                                <!-- TextBox khi bấm hiện mắt kính -->
-                                <ui:TextBox x:Name="ApiKeyPlainBox" Grid.Column="0" Height="36"
-                                            Visibility="Collapsed"
-                                            TextChanged="ApiKeyPlainBox_TextChanged"
+                            <ui:PasswordBox x:Name="ApiKeyBox" Height="36"
+                                            RevealButtonEnabled="True"
+                                            PasswordChanged="ApiKeyBox_PasswordChanged"
                                             PlaceholderText="Nhập API key mới..."
-                                            ToolTip="API key được bảo mật và lưu cục bộ trên máy tính"
-                                            Style="{StaticResource InteractiveTextBox}"/>
-
-                                <!-- Nút con mắt kính mờ bật/tắt hiển thị key -->
-                                <Button Grid.Column="1" Width="36" Height="36" Margin="6,0,0,0"
-                                        Style="{StaticResource GlassIconButton}"
-                                        ToolTip="Hiển thị hoặc ẩn API Key"
-                                        Click="ToggleApiKeyVisibility_Click">
-                                    <ui:SymbolIcon x:Name="EyeIcon" Symbol="Eye24" FontSize="14"
-                                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
-                                </Button>
-                            </Grid>
+                                            ToolTip="API key được lưu cục bộ trên máy tính"/>
                         </StackPanel>
                     </Grid>
 

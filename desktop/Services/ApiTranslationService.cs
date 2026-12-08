@@ -204,7 +204,7 @@ public class ApiTranslationService
         if (rawResult == null)
         {
             var msg = lastEx?.InnerException?.Message ?? lastEx?.Message ?? "Lỗi kết nối API";
-            throw new Exception($"[Kết nối API thất bại] {msg}");
+            throw new Exception($"[Kết nối API thất bại] {SanitizeSecret(msg, config.ApiKey)}");
         }
 
         if (trilingual)
@@ -295,7 +295,7 @@ public class ApiTranslationService
         {
             if (providerName == "gemini")
             {
-                var url = $"https://generativelanguage.googleapis.com/v1beta/models?key={apiKey}";
+                var url = "https://generativelanguage.googleapis.com/v1beta/models";
                 using var req = new HttpRequestMessage(HttpMethod.Get, url);
                 req.Headers.Add("x-goog-api-key", apiKey);
                 var resp = await SendWithTimeoutAsync(req, TimeSpan.FromSeconds(45), ct);
@@ -469,8 +469,8 @@ public class ApiTranslationService
 
             if (providerName == "gemini")
             {
-                // Kiểm tra metadata model qua HTTP GET — Tiêu tốn 0 TOKEN generate
-                var url = $"https://generativelanguage.googleapis.com/v1beta/models/{model}?key={apiKey}";
+                // Kiểm tra metadata model qua HTTP GET — Tiêu tốn 0 TOKEN generate (chỉ dùng header x-goog-api-key)
+                var url = $"https://generativelanguage.googleapis.com/v1beta/models/{model}";
                 using var req = new HttpRequestMessage(HttpMethod.Get, url);
                 req.Headers.Add("x-goog-api-key", apiKey);
 
@@ -525,7 +525,7 @@ public class ApiTranslationService
         }
         catch (Exception ex)
         {
-            return (false, $"Lỗi: {ex.Message}");
+            return (false, $"Lỗi: {SanitizeSecret(ex.Message, null)}");
         }
     }
 
@@ -545,7 +545,7 @@ public class ApiTranslationService
         };
         var json = JsonSerializer.Serialize(body);
         
-        using var request = new HttpRequestMessage(HttpMethod.Post, $"{url}?key={apiKey}");
+        using var request = new HttpRequestMessage(HttpMethod.Post, url);
         request.Headers.Add("x-goog-api-key", apiKey);
         request.Headers.Add("User-Agent", "TranslateBook/1.0");
         request.Content = new StringContent(json, Encoding.UTF8, "application/json");
@@ -560,11 +560,11 @@ public class ApiTranslationService
                 if (errDoc.RootElement.TryGetProperty("error", out var errObj))
                 {
                     var errMsg = errObj.TryGetProperty("message", out var m) ? m.GetString() : errObj.ToString();
-                    throw new Exception($"[HTTP {(int)resp.StatusCode}] {errMsg}");
+                    throw new Exception($"[HTTP {(int)resp.StatusCode}] {SanitizeSecret(errMsg, apiKey)}");
                 }
             }
             catch (Exception ex) when (!ex.Message.StartsWith("[HTTP")) { }
-            throw new Exception($"[HTTP {(int)resp.StatusCode}] {result}");
+            throw new Exception($"[HTTP {(int)resp.StatusCode}] {SanitizeSecret(result, apiKey)}");
         }
         var doc = JsonDocument.Parse(result);
 
@@ -632,17 +632,18 @@ public class ApiTranslationService
         var result = await resp.Content.ReadAsStringAsync(ct);
         if (!resp.IsSuccessStatusCode)
         {
+            var openAiKey = config.ApiKey?.Trim();
             try
             {
                 var errDoc = JsonDocument.Parse(result);
                 if (errDoc.RootElement.TryGetProperty("error", out var errObj))
                 {
                     var errMsg = errObj.TryGetProperty("message", out var m) ? m.GetString() : errObj.ToString();
-                    throw new Exception($"[HTTP {(int)resp.StatusCode}] {errMsg}");
+                    throw new Exception($"[HTTP {(int)resp.StatusCode}] {SanitizeSecret(errMsg, openAiKey)}");
                 }
             }
             catch (Exception ex) when (!ex.Message.StartsWith("[HTTP")) { }
-            throw new Exception($"[HTTP {(int)resp.StatusCode}] {result}");
+            throw new Exception($"[HTTP {(int)resp.StatusCode}] {SanitizeSecret(result, openAiKey)}");
         }
         var doc = JsonDocument.Parse(result);
         var root = doc.RootElement;
@@ -703,6 +704,27 @@ public class ApiTranslationService
 
         return new TranslationResult(text, config.Model, config.BaseUrl ?? "openai",
             tokensIn, tokensOut);
+    }
+
+    /// <summary>Che khóa API nếu vô tình xuất hiện trong chuỗi log hoặc thông báo lỗi.</summary>
+    public static string SanitizeSecret(string? message, string? configKey)
+    {
+        if (string.IsNullOrEmpty(message)) return "";
+        var clean = message;
+        if (!string.IsNullOrWhiteSpace(configKey))
+        {
+            var trimmed = configKey.Trim();
+            if (trimmed.Length >= 6 && clean.Contains(trimmed, StringComparison.Ordinal))
+            {
+                clean = clean.Replace(trimmed, ConfigService.MaskApiKey(trimmed), StringComparison.Ordinal);
+            }
+        }
+        clean = System.Text.RegularExpressions.Regex.Replace(
+            clean,
+            @"([?&]key=)[^&\s""']+",
+            "$1***",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        return clean;
     }
 
     private static string BuildPrompt(string text, string glossary, string context,

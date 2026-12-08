@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
@@ -12,14 +14,18 @@ using Wpf.Ui.Controls;
 
 namespace TranslateBook.Views
 {
-
     public partial class MainWindow : FluentWindow
     {
         private readonly Wpf.Ui.SnackbarService _snackbarService = new();
         private readonly List<ViewModels.MainViewModel.LogEntry> _logHistory = new();
+        private bool _autoScrollPaused;
+        private ScrollViewer? _logScrollViewer;
+        private bool _autoCollapsedLog;
+        private bool _userForcedLogAtNarrow;
+        private bool _isProgrammaticLogToggle;
+        private ViewModels.MainViewModel? _subscribedVm;
 
         // Cached brushes for log entry colors (avoids allocating a new SolidColorBrush per line)
-        private static readonly SolidColorBrush BrushTimestamp = new(Color.FromRgb(0x75, 0x85, 0x95));
         private static readonly SolidColorBrush BrushError = new(Color.FromRgb(0xff, 0x52, 0x52));
         private static readonly SolidColorBrush BrushWarning = new(Color.FromRgb(0xff, 0xb7, 0x4d));
         private static readonly SolidColorBrush BrushSuccess = new(Color.FromRgb(0x69, 0xf0, 0xae));
@@ -38,17 +44,20 @@ namespace TranslateBook.Views
                 var iconUri = new Uri("pack://application:,,,/app_icon.png", UriKind.RelativeOrAbsolute);
                 Icon = new System.Windows.Media.Imaging.BitmapImage(iconUri);
             }
-            catch { }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[MainWindow.Icon] {ex.Message}");
+            }
             SystemThemeWatcher.Watch(this, WindowBackdropType.Acrylic, true);
             _snackbarService.SetSnackbarPresenter(SnackbarPresenter);
             PreviewKeyDown += MainWindow_PreviewKeyDown;
             Loaded += MainWindow_Loaded;
+            SizeChanged += MainWindow_SizeChanged;
             Closing += MainWindow_Closing;
         }
 
         private void MainWindow_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
         {
-            // Ctrl+F: focus ô GlobalSearchBox trên TitleBar và chọn toàn bộ text
             if (e.Key == System.Windows.Input.Key.F
                 && (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
             {
@@ -66,15 +75,134 @@ namespace TranslateBook.Views
             else
                 NavView.Navigate(typeof(BooksPage));
 
+            AttachLogScrollTracking();
+
             if (DataContext is ViewModels.MainViewModel vm)
             {
-                vm.LogEntryAdded += OnLogEntryAdded;
-                vm.LogCleared += OnLogCleared;
+                _subscribedVm = vm;
+                // Xả log khởi động trước rồi mới đăng ký LogBatchAdded để tránh hiển thị lặp 2 lần
+                vm.FlushPendingLogs();
                 ReplayLogHistory(vm.LogText);
+                vm.LogBatchAdded += OnLogBatchAdded;
+                vm.LogCleared += OnLogCleared;
+                vm.PropertyChanged += Vm_PropertyChanged;
+                vm.NavigateToAudiobookRequested += OnNavigateToAudiobookRequested;
+                ApplyResponsiveLogPanel(ActualWidth);
             }
         }
 
-        /// <summary>Renders log lines that were written before the window subscribed.</summary>
+        private void OnNavigateToAudiobookRequested(Models.BookStatus? book)
+        {
+            Dispatcher.InvokeAsync(() =>
+            {
+                NavView.Navigate(typeof(AudioPage));
+                Activate();
+            });
+        }
+
+        private void MainWindow_SizeChanged(object sender, SizeChangedEventArgs e)
+        {
+            if (IsLoaded && e.WidthChanged)
+                ApplyResponsiveLogPanel(e.NewSize.Width);
+        }
+
+        private void Vm_PropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName != nameof(ViewModels.MainViewModel.LogExpanded)) return;
+            if (_isProgrammaticLogToggle || sender is not ViewModels.MainViewModel vm) return;
+
+            if (ActualWidth < 1160)
+            {
+                _userForcedLogAtNarrow = vm.LogExpanded;
+                _autoCollapsedLog = false;
+                if (vm.LogExpanded && vm.LogPanelColumnWidth.Value > 260)
+                {
+                    vm.LogPanelColumnWidth = new GridLength(260);
+                }
+            }
+        }
+
+        private void ApplyResponsiveLogPanel(double windowWidth)
+        {
+            if (_subscribedVm == null || windowWidth <= 0) return;
+
+            if (windowWidth < 1160)
+            {
+                if (_subscribedVm.LogExpanded && !_userForcedLogAtNarrow)
+                {
+                    _isProgrammaticLogToggle = true;
+                    try
+                    {
+                        _subscribedVm.LogExpanded = false;
+                        _autoCollapsedLog = true;
+                    }
+                    finally { _isProgrammaticLogToggle = false; }
+                }
+            }
+            else
+            {
+                _userForcedLogAtNarrow = false;
+                if (_autoCollapsedLog && !_subscribedVm.LogExpanded)
+                {
+                    _isProgrammaticLogToggle = true;
+                    try
+                    {
+                        _subscribedVm.LogExpanded = true;
+                        _autoCollapsedLog = false;
+                    }
+                    finally { _isProgrammaticLogToggle = false; }
+                }
+            }
+        }
+
+        private void AttachLogScrollTracking()
+        {
+            if (LogBox == null) return;
+            _logScrollViewer ??= FindVisualChild<ScrollViewer>(LogBox);
+            if (_logScrollViewer != null)
+            {
+                _logScrollViewer.ScrollChanged -= LogScrollViewer_ScrollChanged;
+                _logScrollViewer.ScrollChanged += LogScrollViewer_ScrollChanged;
+            }
+        }
+
+        private void LogScrollViewer_ScrollChanged(object sender, ScrollChangedEventArgs e)
+        {
+            if (_logScrollViewer == null) return;
+            if (_logScrollViewer.ExtentHeight <= _logScrollViewer.ViewportHeight)
+            {
+                SetAutoScrollPaused(false);
+                return;
+            }
+
+            bool atBottom = _logScrollViewer.VerticalOffset + _logScrollViewer.ViewportHeight >= _logScrollViewer.ExtentHeight - 24;
+            if (e.ExtentHeightChange == 0)
+            {
+                // Người dùng chủ động cuộn lên hoặc kéo xuống đáy
+                SetAutoScrollPaused(!atBottom);
+            }
+        }
+
+        private void SetAutoScrollPaused(bool paused)
+        {
+            if (_autoScrollPaused == paused) return;
+            _autoScrollPaused = paused;
+            if (BtnScrollToEnd != null)
+                BtnScrollToEnd.Visibility = paused ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        private static T? FindVisualChild<T>(DependencyObject parent) where T : DependencyObject
+        {
+            for (int i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+            {
+                var child = VisualTreeHelper.GetChild(parent, i);
+                if (child is T typed) return typed;
+                var nested = FindVisualChild<T>(child);
+                if (nested != null) return nested;
+            }
+            return null;
+        }
+
         private void ReplayLogHistory(string logText)
         {
             if (string.IsNullOrEmpty(logText) || LogBox == null) return;
@@ -87,65 +215,99 @@ namespace TranslateBook.Views
                 _logHistory.Add(entry);
                 if (_logHistory.Count > 2000)
                     _logHistory.RemoveAt(0);
-                if (FilterApplies(entry.Text))
-                    AppendLogEntry(entry);
+                if (FilterApplies(entry))
+                    AppendLogEntryToDocument(entry);
             }
-            LogBox.ScrollToEnd();
+            if (!_autoScrollPaused)
+                LogBox.ScrollToEnd();
         }
 
-        private void OnLogEntryAdded(ViewModels.MainViewModel.LogEntry entry)
+        private void OnLogBatchAdded(IReadOnlyList<ViewModels.MainViewModel.LogEntry> batch)
         {
-            Dispatcher.Invoke(() =>
+            if (batch == null || batch.Count == 0) return;
+
+            bool shouldExpand = false;
+            bool appendedAny = false;
+            LogBox?.BeginChange();
+            try
             {
-                _logHistory.Add(entry);
-                if (_logHistory.Count > 2000)
-                    _logHistory.RemoveAt(0);
-
-                if (DataContext is ViewModels.MainViewModel vm && !vm.LogExpanded && (entry.Level == "error" || entry.Text.Contains("Bắt đầu") || entry.Text.Contains("Đang tạo")))
+                foreach (var entry in batch)
                 {
-                    vm.LogExpanded = true;
+                    _logHistory.Add(entry);
+                    if (entry.Level == "error" || entry.Text.Contains("Bắt đầu") || entry.Text.Contains("Đang tạo"))
+                        shouldExpand = true;
+                    if (FilterApplies(entry))
+                    {
+                        AppendLogEntryToDocument(entry);
+                        appendedAny = true;
+                    }
                 }
+            }
+            finally
+            {
+                LogBox?.EndChange();
+            }
 
-                if (FilterApplies(entry.Text))
-                    AppendLogEntry(entry);
-            });
+            if (_logHistory.Count > 2000)
+                _logHistory.RemoveRange(0, _logHistory.Count - 2000);
+
+            if (shouldExpand && DataContext is ViewModels.MainViewModel vm && !vm.LogExpanded)
+                vm.LogExpanded = true;
+
+            if (appendedAny && LogBox != null && !_autoScrollPaused)
+                LogBox.ScrollToEnd();
         }
 
         private void OnLogCleared()
         {
             _logHistory.Clear();
             LogBox?.Document.Blocks.Clear();
+            SetAutoScrollPaused(false);
         }
 
-        private bool FilterApplies(string line)
+        private static string ClassifyEffectiveLevel(ViewModels.MainViewModel.LogEntry entry)
+        {
+            if (entry.Level == "error" || entry.Text.Contains("[ERR]") || entry.Text.Contains("[Lỗi]") || entry.Text.Contains("Failed") || entry.Text.Contains("❌"))
+                return "error";
+            if (entry.Level == "warning" || entry.Text.Contains("[WARN]") || entry.Text.Contains("[Cảnh báo]") || entry.Text.Contains("⚠️"))
+                return "warning";
+            return "info";
+        }
+
+        private bool FilterApplies(ViewModels.MainViewModel.LogEntry entry)
         {
             if (DataContext is not ViewModels.MainViewModel vm) return true;
+
+            var lvlFilter = vm.LogLevelFilter ?? "all";
+            if (lvlFilter != "all")
+            {
+                var eff = ClassifyEffectiveLevel(entry);
+                if (!string.Equals(eff, lvlFilter, StringComparison.OrdinalIgnoreCase))
+                    return false;
+            }
+
             var filter = vm.LogFilter?.Trim() ?? "";
             return string.IsNullOrEmpty(filter) ||
-                   line.Contains(filter, StringComparison.OrdinalIgnoreCase);
+                   entry.Text.Contains(filter, StringComparison.OrdinalIgnoreCase);
         }
 
-        private void AppendLogEntry(ViewModels.MainViewModel.LogEntry entry)
+        private void AppendLogEntryToDocument(ViewModels.MainViewModel.LogEntry entry)
         {
             if (LogBox == null) return;
+            if (_logScrollViewer == null) AttachLogScrollTracking();
 
-            var timeStr = DateTime.Now.ToString("HH:mm:ss");
             var para = new Paragraph { Margin = new Thickness(0, 1, 0, 1), LineHeight = 16 };
 
-            // Timestamp in subtle muted color (reuses cached brush)
-            var timeRun = new Run($"[{timeStr}] ") { Foreground = BrushTimestamp, FontWeight = FontWeights.Normal };
-            para.Inlines.Add(timeRun);
-
-            // Message with cached brushes per severity/content (no allocation per line)
             Brush textBrush;
             FontWeight weight = FontWeights.Normal;
+            var effLevel = ClassifyEffectiveLevel(entry);
 
-            if (entry.Level == "error" || entry.Text.Contains("[Lỗi]") || entry.Text.Contains("Failed") || entry.Text.Contains("❌"))
+            if (effLevel == "error")
             {
                 textBrush = BrushError;
                 weight = FontWeights.SemiBold;
             }
-            else if (entry.Level == "warning" || entry.Text.Contains("[Cảnh báo]") || entry.Text.Contains("⚠️"))
+            else if (effLevel == "warning")
             {
                 textBrush = BrushWarning;
             }
@@ -170,169 +332,247 @@ namespace TranslateBook.Views
             var textRun = new Run(entry.Text) { Foreground = textBrush, FontWeight = weight };
             para.Inlines.Add(textRun);
 
-            // Giữ tối đa 800 blocks trên màn hình UI để render siêu mượt
             if (LogBox.Document.Blocks.Count > 800)
             {
                 LogBox.Document.Blocks.Remove(LogBox.Document.Blocks.FirstBlock);
             }
 
             LogBox.Document.Blocks.Add(para);
-            LogBox.ScrollToEnd();
         }
 
         private void MainWindow_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
         {
-            // Kill any running Python processes when closing
             if (DataContext is ViewModels.MainViewModel vm)
             {
-                vm.LogEntryAdded -= OnLogEntryAdded;
+                vm.LogBatchAdded -= OnLogBatchAdded;
                 vm.LogCleared -= OnLogCleared;
+                vm.PropertyChanged -= Vm_PropertyChanged;
+                vm.NavigateToAudiobookRequested -= OnNavigateToAudiobookRequested;
                 vm.KillCurrentProcess();
             }
         }
 
-    private void ClearLogButton_Click(object sender, RoutedEventArgs e)
-    {
-        if (DataContext is ViewModels.MainViewModel vm)
-            vm.ClearLog();
-    }
-
-    private void CopyLogButton_Click(object sender, RoutedEventArgs e)
-    {
-        if (LogBox != null)
+        private void ClearLogButton_Click(object sender, RoutedEventArgs e)
         {
-            var text = new TextRange(LogBox.Document.ContentStart, LogBox.Document.ContentEnd).Text;
-            if (!string.IsNullOrEmpty(text))
-                System.Windows.Clipboard.SetText(text.TrimEnd('\r', '\n'));
+            if (DataContext is ViewModels.MainViewModel vm)
+                vm.ClearLog();
         }
-    }
 
-    private void LogFilterBox_TextChanged(object sender, TextChangedEventArgs e)
-    {
-        if (LogBox == null || DataContext is not ViewModels.MainViewModel vm) return;
-
-        // Debounce: restart timer on each keystroke, only re-render after 200ms of inactivity.
-        // This prevents lag when typing quickly in the filter box with a large log history.
-        if (_logFilterDebounce == null)
+        private void CopyLogButton_Click(object sender, RoutedEventArgs e)
         {
-            _logFilterDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
-            _logFilterDebounce.Tick += (s, args) =>
+            if (LogBox != null)
             {
-                _logFilterDebounce.Stop();
-                RebuildLogFromHistory();
-            };
+                var text = new TextRange(LogBox.Document.ContentStart, LogBox.Document.ContentEnd).Text;
+                if (!string.IsNullOrEmpty(text))
+                    System.Windows.Clipboard.SetText(text.TrimEnd('\r', '\n'));
+            }
         }
 
-        _logFilterDebounce.Stop();
-        _logFilterDebounce.Start();
-    }
-
-    /// <summary>Re-renders the LogBox from _logHistory, applying the current filter.</summary>
-    private void RebuildLogFromHistory()
-    {
-        if (LogBox == null || DataContext is not ViewModels.MainViewModel vm) return;
-        LogBox.Document.Blocks.Clear();
-        foreach (var entry in _logHistory)
+        private void CopyErrorsButton_Click(object sender, RoutedEventArgs e)
         {
-            if (FilterApplies(entry.Text))
-                AppendLogEntry(entry);
-        }
-        LogBox.ScrollToEnd();
-    }
-
-    public void NavigateToBooks()
-    {
-        NavView.Navigate(typeof(BooksPage));
-    }
-
-    /// <summary>Enter in the titlebar search jumps to the books list and applies the query.</summary>
-    private void GlobalSearch_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
-    {
-        if (e.Key != System.Windows.Input.Key.Enter) return;
-        e.Handled = true;
-        NavigateToBooks();
-    }
-
-    public void ShowSnackbar(string message, bool isError = false)
-    {
-        _snackbarService.Show(
-            isError ? "Lỗi" : "Thành công",
-            message,
-            isError ? ControlAppearance.Danger : ControlAppearance.Success,
-            isError
-                ? new SymbolIcon { Symbol = SymbolRegular.ErrorCircle24 }
-                : new SymbolIcon { Symbol = SymbolRegular.Checkmark24 },
-            TimeSpan.FromSeconds(3));
-    }
-
-    private void Window_DragEnter(object sender, DragEventArgs e)
-    {
-        if (e.Data.GetDataPresent(DataFormats.FileDrop))
-        {
-            e.Effects = DragDropEffects.Copy;
-            if (DragDropOverlay != null) DragDropOverlay.Visibility = Visibility.Visible;
-        }
-        else
-        {
-            e.Effects = DragDropEffects.None;
-        }
-    }
-
-    private void Window_DragLeave(object sender, DragEventArgs e)
-    {
-        if (DragDropOverlay != null) DragDropOverlay.Visibility = Visibility.Collapsed;
-    }
-
-    private void Window_Drop(object sender, DragEventArgs e)
-    {
-        if (DragDropOverlay != null) DragDropOverlay.Visibility = Visibility.Collapsed;
-
-        if (e.Data.GetDataPresent(DataFormats.FileDrop))
-        {
-            var files = (string[]?)e.Data.GetData(DataFormats.FileDrop);
-            if (files == null || files.Length == 0) return;
-
-            var projectRoot = Services.ProjectHelper.FindProjectRoot();
-            if (string.IsNullOrEmpty(projectRoot)) return;
-
-            var chuaLamDir = System.IO.Path.Combine(projectRoot, "input", "chua-lam");
-            System.IO.Directory.CreateDirectory(chuaLamDir);
-
-            int copied = 0;
-            foreach (var f in files)
-            {
-                var ext = System.IO.Path.GetExtension(f).ToLowerInvariant();
-                if (ext is ".pdf" or ".epub" or ".docx" or ".txt")
+            var errLines = _logHistory
+                .Where(entry =>
                 {
-                    var dest = System.IO.Path.Combine(chuaLamDir, System.IO.Path.GetFileName(f));
-                    try
-                    {
-                        System.IO.File.Copy(f, dest, overwrite: true);
-                        copied++;
-                    }
-                    catch { }
-                }
+                    var lvl = ClassifyEffectiveLevel(entry);
+                    return lvl == "error" || lvl == "warning";
+                })
+                .TakeLast(200)
+                .Select(x => x.Text)
+                .ToList();
+
+            if (errLines.Count == 0)
+            {
+                ShowSnackbar("Không có dòng lỗi hoặc cảnh báo nào trong nhật ký hiện tại.");
+                return;
             }
 
-            if (copied > 0)
+            System.Windows.Clipboard.SetText(string.Join(Environment.NewLine, errLines));
+            ShowSnackbar($"Đã chép {errLines.Count} dòng lỗi/cảnh báo vào Clipboard.");
+        }
+
+        private void SaveLogButton_Click(object sender, RoutedEventArgs e)
+        {
+            try
             {
-                NavigateToBooks();
-                if (DataContext is ViewModels.MainViewModel vm)
+                var logsDir = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "TranslateBook", "logs");
+                Directory.CreateDirectory(logsDir);
+
+                var fileName = $"{DateTime.Now:yyyyMMdd-HHmmss}.log";
+                var outPath = Path.Combine(logsDir, fileName);
+                var lines = _logHistory.Select(x => x.Text);
+                File.WriteAllLines(outPath, lines, new UTF8Encoding(false));
+
+                // Giữ tối đa 20 file log gần nhất
+                var oldFiles = new DirectoryInfo(logsDir)
+                    .EnumerateFiles("*.log")
+                    .OrderByDescending(f => f.CreationTimeUtc)
+                    .Skip(20)
+                    .ToList();
+                foreach (var old in oldFiles)
                 {
-                    vm.LoadBooks();
-                    vm.AppendLog($"📥 Đã thêm {copied} file sách mới vào input/chua-lam/ thành công!");
+                    try { old.Delete(); }
+                    catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"[SaveLog.Cleanup] {ex.Message}"); }
                 }
-                ShowSnackbar($"Đã thêm {copied} sách mới vào danh sách!");
+
+                ShowSnackbar($"Đã lưu log: {fileName}");
+            }
+            catch (Exception ex)
+            {
+                ShowSnackbar($"Lỗi lưu log: {ex.Message}", isError: true);
+            }
+        }
+
+        private void ScrollToEndButton_Click(object sender, RoutedEventArgs e)
+        {
+            SetAutoScrollPaused(false);
+            LogBox?.ScrollToEnd();
+        }
+
+        private void LogFilterBox_TextChanged(object sender, TextChangedEventArgs e)
+        {
+            ScheduleLogRebuild();
+        }
+
+        private void LogLevelFilter_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (IsLoaded)
+                ScheduleLogRebuild();
+        }
+
+        private void ScheduleLogRebuild()
+        {
+            if (LogBox == null || DataContext is not ViewModels.MainViewModel) return;
+
+            if (_logFilterDebounce == null)
+            {
+                _logFilterDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
+                _logFilterDebounce.Tick += (s, args) =>
+                {
+                    _logFilterDebounce.Stop();
+                    RebuildLogFromHistory();
+                };
+            }
+
+            _logFilterDebounce.Stop();
+            _logFilterDebounce.Start();
+        }
+
+        /// <summary>Re-renders the LogBox from _logHistory, applying the current keyword &amp; level filters.</summary>
+        private void RebuildLogFromHistory()
+        {
+            if (LogBox == null || DataContext is not ViewModels.MainViewModel) return;
+            LogBox.Document.Blocks.Clear();
+            foreach (var entry in _logHistory)
+            {
+                if (FilterApplies(entry))
+                    AppendLogEntryToDocument(entry);
+            }
+            if (!_autoScrollPaused)
+                LogBox.ScrollToEnd();
+        }
+
+        public void NavigateToBooks()
+        {
+            NavView.Navigate(typeof(BooksPage));
+        }
+
+        private void GlobalSearch_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+        {
+            if (e.Key != System.Windows.Input.Key.Enter) return;
+            e.Handled = true;
+            NavigateToBooks();
+        }
+
+        public void ShowSnackbar(string message, bool isError = false)
+        {
+            _snackbarService.Show(
+                isError ? "Lỗi" : "Thành công",
+                message,
+                isError ? ControlAppearance.Danger : ControlAppearance.Success,
+                isError
+                    ? new SymbolIcon { Symbol = SymbolRegular.ErrorCircle24 }
+                    : new SymbolIcon { Symbol = SymbolRegular.Checkmark24 },
+                TimeSpan.FromSeconds(3));
+        }
+
+        private void Window_DragEnter(object sender, DragEventArgs e)
+        {
+            if (e.Data.GetDataPresent(DataFormats.FileDrop))
+            {
+                e.Effects = DragDropEffects.Copy;
+                if (DragDropOverlay != null) DragDropOverlay.Visibility = Visibility.Visible;
             }
             else
             {
-                ShowSnackbar("Vui lòng thả file sách định dạng .epub, .pdf hoặc .docx", true);
+                e.Effects = DragDropEffects.None;
             }
         }
-    }
 
-    private void ApiStatusCard_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
-    {
+        private void Window_DragLeave(object sender, DragEventArgs e)
+        {
+            if (DragDropOverlay != null) DragDropOverlay.Visibility = Visibility.Collapsed;
+        }
+
+        private void Window_Drop(object sender, DragEventArgs e)
+        {
+            if (DragDropOverlay != null) DragDropOverlay.Visibility = Visibility.Collapsed;
+
+            if (e.Data.GetDataPresent(DataFormats.FileDrop))
+            {
+                var files = (string[]?)e.Data.GetData(DataFormats.FileDrop);
+                if (files == null || files.Length == 0) return;
+
+                var projectRoot = Services.ProjectHelper.FindProjectRoot();
+                if (string.IsNullOrEmpty(projectRoot))
+                {
+                    ShowSnackbar(Services.ProjectHelper.LastFindError, isError: true);
+                    return;
+                }
+
+                var chuaLamDir = Path.Combine(projectRoot, "input", "chua-lam");
+                Directory.CreateDirectory(chuaLamDir);
+
+                int copied = 0;
+                foreach (var f in files)
+                {
+                    var ext = Path.GetExtension(f).ToLowerInvariant();
+                    if (ext is ".pdf" or ".epub" or ".docx" or ".txt")
+                    {
+                        var dest = Path.Combine(chuaLamDir, Path.GetFileName(f));
+                        try
+                        {
+                            File.Copy(f, dest, overwrite: true);
+                            copied++;
+                        }
+                        catch (Exception ex)
+                        {
+                            if (DataContext is ViewModels.MainViewModel vmErr)
+                                vmErr.AppendLog($"[Cảnh báo] Không chép được {Path.GetFileName(f)}: {ex.Message}", "warning");
+                        }
+                    }
+                }
+
+                if (copied > 0)
+                {
+                    NavigateToBooks();
+                    if (DataContext is ViewModels.MainViewModel vm)
+                    {
+                        vm.LoadBooksSafe();
+                        vm.AppendLog($"📥 Đã thêm {copied} file sách mới vào input/chua-lam/ thành công!");
+                    }
+                    ShowSnackbar($"Đã thêm {copied} sách mới vào danh sách!");
+                }
+                else
+                {
+                    ShowSnackbar("Vui lòng thả file sách định dạng .epub, .pdf hoặc .docx", true);
+                }
+            }
+        }
+
+        private void ApiStatusCard_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+        {
             NavView.Navigate(typeof(ApiPage));
         }
     }

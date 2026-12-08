@@ -36,14 +36,19 @@ namespace TranslateBook.Views
         private bool _isPinyinVisible = true;
         private bool _isFindBarVisible = false;
         private string _lastFindQuery = "";
+        private bool _autoStartAudio;
+        private bool _audioInitialized;
 
-        public MdPreviewWindow(string mdFilePath = "", string bookTitle = "", string bookSlug = "")
+        public event EventHandler? RequestCreateAudio;
+
+        public MdPreviewWindow(string mdFilePath = "", string bookTitle = "", string bookSlug = "", bool autoStartAudio = false)
         {
             InitializeComponent();
             SystemThemeWatcher.Watch(this, WindowBackdropType.Mica, true);
             _mdFilePath = mdFilePath;
             _bookTitle = bookTitle;
             _bookSlug = bookSlug;
+            _autoStartAudio = autoStartAudio;
 
             if (!string.IsNullOrEmpty(bookTitle))
                 TitleBar.Title = $"Preview: {bookTitle}";
@@ -61,7 +66,12 @@ namespace TranslateBook.Views
             _mdFilePath = path;
         }
 
-        private async void MdPreviewWindow_Loaded(object sender, RoutedEventArgs e)
+        private void MdPreviewWindow_Loaded(object sender, RoutedEventArgs e)
+        {
+            _ = InitializeMdPreviewAsync();
+        }
+
+        private async Task InitializeMdPreviewAsync()
         {
             try
             {
@@ -94,6 +104,9 @@ namespace TranslateBook.Views
 
                 // Render chế độ mặc định (Bản dịch thuần Việt)
                 RenderMode("vi");
+
+                // Khởi tạo thanh audio dùng chung (luôn hiện: player hoặc gợi ý tạo audio)
+                InitAudioBar();
             }
             catch (Exception ex)
             {
@@ -259,24 +272,39 @@ namespace TranslateBook.Views
             if (!string.IsNullOrEmpty(pinyinText)) _rawPinyinText = pinyinText;
         }
 
-        private async void CmbMode_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        private void CmbMode_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
-            if (WebView?.CoreWebView2 == null) return;
-            var item = CmbMode.SelectedItem as ComboBoxItem;
-            var tag = item?.Tag?.ToString() ?? "vi";
-            var modeName = item?.Content?.ToString() ?? "chế độ";
+            _ = SwitchModeAsync();
+        }
 
-            // Bật hiệu ứng loading overlay
-            if (LoadingOverlay != null)
+        private async Task SwitchModeAsync()
+        {
+            try
             {
-                if (TxtLoadingStatus != null)
-                    TxtLoadingStatus.Text = $"Đang tải {modeName}...";
-                LoadingOverlay.Visibility = Visibility.Visible;
-            }
+                if (WebView?.CoreWebView2 == null) return;
+                var item = CmbMode.SelectedItem as ComboBoxItem;
+                var tag = item?.Tag?.ToString() ?? "vi";
+                var modeName = item?.Content?.ToString() ?? "chế độ";
 
-            // Chờ 1 tick UI để hiệu ứng loading hiển thị trước khi tính toán HTML
-            await Task.Yield();
-            RenderMode(tag);
+                // Bật hiệu ứng loading overlay
+                if (LoadingOverlay != null)
+                {
+                    if (TxtLoadingStatus != null)
+                        TxtLoadingStatus.Text = $"Đang tải {modeName}...";
+                    LoadingOverlay.Visibility = Visibility.Visible;
+                }
+
+                // Chờ 1 tick UI để hiệu ứng loading hiển thị trước khi tính toán HTML
+                await Task.Yield();
+                RenderMode(tag);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[MdPreviewWindow.SwitchModeAsync] {ex}");
+                if (LoadingOverlay != null) LoadingOverlay.Visibility = Visibility.Collapsed;
+                System.Windows.MessageBox.Show($"Lỗi khi đổi chế độ hiển thị: {ex.Message}", "Lỗi",
+                    System.Windows.MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
         }
 
         private void RenderMode(string mode)
@@ -937,6 +965,17 @@ namespace TranslateBook.Views
                             }
                         }, 100);
                     });
+
+                    document.addEventListener('keydown', function(e) {
+                        var active = document.activeElement;
+                        if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable)) return;
+                        if (e.key === ' ' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+                            if (window.chrome && window.chrome.webview) {
+                                window.chrome.webview.postMessage(JSON.stringify({ type: 'audioShortcut', key: e.key }));
+                            }
+                            e.preventDefault();
+                        }
+                    });
                 })();
             ";
 
@@ -1016,15 +1055,22 @@ namespace TranslateBook.Views
             else if (e.Key == Key.F3)
             {
                 if ((Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift)
-                    NavigateFindMatch(-1);
+                    _ = NavigateFindMatchAsync(-1);
                 else
-                    NavigateFindMatch(1);
+                    _ = NavigateFindMatchAsync(1);
                 e.Handled = true;
             }
             else if (e.Key == Key.Escape && _isFindBarVisible)
             {
                 CloseFindBar();
                 e.Handled = true;
+            }
+            else if (TxtFindQuery?.IsKeyboardFocusWithin != true
+                     && Keyboard.FocusedElement is not System.Windows.Controls.TextBox
+                     && Keyboard.FocusedElement is not System.Windows.Controls.ComboBox)
+            {
+                if (AudioBar.HandleShortcutKey(e.Key))
+                    e.Handled = true;
             }
         }
 
@@ -1205,10 +1251,13 @@ namespace TranslateBook.Views
 
         private void TocTreeView_SelectedItemChanged(object sender, RoutedPropertyChangedEventArgs<object> e)
         {
-            if (_isProgrammaticTocSelection) return;
+            if (!IsLoaded || _isProgrammaticTocSelection) return;
             if (e.NewValue is MdTocItem item)
             {
                 ScrollToHeading(item.AnchorId, item.Title);
+                var flat = FlattenMdTocItems();
+                int idx = flat.IndexOf(item);
+                AudioBar.SyncToChapter(item.Title, idx >= 0 ? idx : null);
             }
         }
 
@@ -1220,7 +1269,10 @@ namespace TranslateBook.Views
                 if (string.IsNullOrEmpty(rawJson)) return;
 
                 using var doc = System.Text.Json.JsonDocument.Parse(rawJson);
-                if (doc.RootElement.TryGetProperty("type", out var typeProp) && typeProp.GetString() == "headingActive")
+                if (!doc.RootElement.TryGetProperty("type", out var typeProp)) return;
+                var msgType = typeProp.GetString();
+
+                if (msgType == "headingActive")
                 {
                     if (doc.RootElement.TryGetProperty("id", out var idProp))
                     {
@@ -1231,8 +1283,74 @@ namespace TranslateBook.Views
                         }
                     }
                 }
+                else if (msgType == "audioShortcut")
+                {
+                    var keyName = doc.RootElement.TryGetProperty("key", out var kProp) ? kProp.GetString() : "";
+                    Dispatcher.Invoke(() =>
+                    {
+                        if (_isFindBarVisible && TxtFindQuery?.IsKeyboardFocusWithin == true) return;
+                        if (keyName == " ") AudioBar.TogglePlayPause();
+                        else if (keyName == "ArrowLeft") AudioBar.SkipSeconds(-15);
+                        else if (keyName == "ArrowRight") AudioBar.SkipSeconds(15);
+                    });
+                }
             }
             catch { }
+        }
+
+        private List<MdTocItem> FlattenMdTocItems()
+        {
+            var result = new List<MdTocItem>();
+            void Walk(IEnumerable<MdTocItem> items)
+            {
+                foreach (var it in items)
+                {
+                    result.Add(it);
+                    if (it.NestedItems != null && it.NestedItems.Count > 0)
+                        Walk(it.NestedItems);
+                }
+            }
+            Walk(_tocItems);
+            return result;
+        }
+
+        private void InitAudioBar()
+        {
+            if (_audioInitialized)
+            {
+                AudioBar.UpdateTocTitles(FlattenMdTocItems().Select(t => t.Title).ToList());
+                return;
+            }
+
+            _audioInitialized = true;
+            AudioBar.CreateAudioRequested -= AudioBar_CreateAudioRequested;
+            AudioBar.CreateAudioRequested += AudioBar_CreateAudioRequested;
+            AudioBar.TrackChanged -= AudioBar_TrackChanged;
+            AudioBar.TrackChanged += AudioBar_TrackChanged;
+
+            var key = Services.ReaderAudioHelper.BuildBookAudioKey(_bookSlug, _mdFilePath);
+            var titles = FlattenMdTocItems().Select(t => t.Title).ToList();
+            AudioBar.Initialize(key, _mdFilePath, titles, _autoStartAudio);
+        }
+
+        private void AudioBar_CreateAudioRequested(object? sender, EventArgs e)
+        {
+            RequestCreateAudio?.Invoke(this, EventArgs.Empty);
+            Close();
+        }
+
+        private void AudioBar_TrackChanged(object? sender, Services.AudioTrackInfo track)
+        {
+            var flat = FlattenMdTocItems();
+            if (flat.Count == 0) return;
+
+            int idx = Services.ReaderAudioHelper.MatchTocIndexForTrack(track, flat.Select(t => t.Title).ToList());
+            if (idx >= 0 && idx < flat.Count)
+            {
+                var target = flat[idx];
+                ScrollToHeading(target.AnchorId, target.Title);
+                SelectTocItemById(target.AnchorId);
+            }
         }
 
         private void SelectTocItemById(string anchorId)
@@ -1333,9 +1451,10 @@ namespace TranslateBook.Views
 
         private void MdPreviewWindow_Closed(object? sender, EventArgs e)
         {
-            // Giải phóng WebView2 khi đóng để không giữ handle file (tránh lỗi xóa sách sau khi xem preview)
+            // Giải phóng WebView2 & audio player khi đóng để không giữ handle file
             try
             {
+                AudioBar.Dispose();
                 WebView?.CoreWebView2?.RemoveHostObjectFromScript("TranslateBookBridge");
                 WebView?.Dispose();
             }
@@ -1359,7 +1478,7 @@ namespace TranslateBook.Views
                 TxtFindQuery.SelectAll();
                 if (!string.IsNullOrWhiteSpace(TxtFindQuery.Text))
                 {
-                    PerformFind(TxtFindQuery.Text);
+                    _ = PerformFindAsync(TxtFindQuery.Text);
                 }
             }
             else
@@ -1391,7 +1510,7 @@ namespace TranslateBook.Views
             }
             else
             {
-                PerformFind(query);
+                _ = PerformFindAsync(query);
             }
         }
 
@@ -1400,9 +1519,9 @@ namespace TranslateBook.Views
             if (e.Key == Key.Enter)
             {
                 if ((Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift)
-                    NavigateFindMatch(-1);
+                    _ = NavigateFindMatchAsync(-1);
                 else
-                    NavigateFindMatch(1);
+                    _ = NavigateFindMatchAsync(1);
                 e.Handled = true;
             }
             else if (e.Key == Key.Escape)
@@ -1414,15 +1533,15 @@ namespace TranslateBook.Views
 
         private void BtnFindPrev_Click(object sender, RoutedEventArgs e)
         {
-            NavigateFindMatch(-1);
+            _ = NavigateFindMatchAsync(-1);
         }
 
         private void BtnFindNext_Click(object sender, RoutedEventArgs e)
         {
-            NavigateFindMatch(1);
+            _ = NavigateFindMatchAsync(1);
         }
 
-        private async void PerformFind(string query)
+        private async Task PerformFindAsync(string query)
         {
             if (WebView?.CoreWebView2 == null) return;
             _lastFindQuery = query;
@@ -1515,7 +1634,7 @@ namespace TranslateBook.Views
             catch { }
         }
 
-        private async void NavigateFindMatch(int delta)
+        private async Task NavigateFindMatchAsync(int delta)
         {
             if (WebView?.CoreWebView2 == null) return;
             string js = $@"
