@@ -1004,3 +1004,40 @@
 
 ### Git
 - Chưa commit — chờ người dùng duyệt.
+
+
+## 2026-12-08 (lần 6) — Mini-Player nổi ở đáy MainWindow & AudioPlayerService dùng chung
+
+### Đã làm
+- **1. Lõi dịch vụ phát dùng chung (`desktop/Services/AudioPlayerService.cs`, `ReaderAudioHelper.cs`)**:
+  - Tạo `AudioPlayerService` (singleton qua UI `Dispatcher`), trừu tượng hóa `IMediaPlayerAdapter` (`WpfMediaPlayerAdapter`) và `IBookmarkStore` (`JsonAudioBookmarkStore`) để test độc lập. Tái sử dụng trọn vẹn `ReaderAudioHelper` (bổ sung thêm `FormatDuration`, `ResolveTrackDisplayTitle`, `FormatTrackCounter`).
+  - Xử lý an toàn các ca biên: file MP3 bị xóa giữa chừng (nhảy qua chương kế tiếp có file và phát `PlaybackWarning`, hoặc tắt phiên nếu hết track hợp lệ), hết chương cuối dừng gọn (`IsPlaying=false`, không lặp), `MediaFailed` không văng exception, tự lưu bookmark định kỳ 3s (không ghi đè vị trí seek bằng `0` trước `MediaOpened`), tạm dừng khi thoát/xóa sách.
+- **2. Mini-Player nổi ở đáy `MainWindow` (`desktop/Views/Controls/MiniAudioPlayerBar.xaml(.cs)`, `MainWindow.xaml(.cs)`, `App.xaml.cs`)**:
+  - Thêm hàng `Grid.Row="2"` ở đáy `MainWindow` (hiện xuyên suốt 4 trang kể cả khi Console thu gọn, `Visibility=Collapsed` khi chưa có phiên nghe).
+  - Giao diện Liquid Glass cao `62px` dùng `<Button Style="{StaticResource GlassIconButton}"><ui:SymbolIcon .../></Button>` (không tàng hình icon): bìa/avatar sách, tên sách + tên chương cắt bằng `...` kèm `ToolTip`, đầy đủ `-15s`, `Prev`, `Play/Pause`, `Next`, `+15s`, thanh tua + thời gian, tốc độ (`0.75x–2x`), âm lượng, nút `Mở trình đọc` và nút đóng. Ở cửa sổ hẹp `< 1120px` (`1000x650`), tốc độ & âm lượng thu gọn vào `Popup` nút loa và rút nhãn sang `Đọc`.
+  - Phím tắt toàn cục `ShouldHandleGlobalPlayPause`: hỗ trợ `Ctrl+Space` mọi lúc và `Space` chỉ khi focus không nằm trong ô nhập/nút/combo/slider (`TextBoxBase`/`PasswordBox`/`ComboBox`/`ButtonBase`/`Slider`), không xung đột `Ctrl+F` hay `FindBar`.
+- **3. Hợp nhất trình đọc & vòng đời (`desktop/Views/Controls/BookAudioBar.xaml(.cs)`, `EpubPreviewWindow.xaml.cs`, `MdPreviewWindow.xaml.cs`, `MainViewModel.AudioUx.cs`, `MainViewModel.cs`, `MainViewModel.Quality.cs`)**:
+  - Bấm `🎧 Nghe` trên thẻ sách phát ngay qua `AudioPlayerService` trên Mini-Player (không tự bật cửa sổ đọc).
+  - Khi mở `EpubPreviewWindow`/`MdPreviewWindow` cùng cuốn sách, `BookAudioBar` điều khiển chung `AudioPlayerService` (không tạo `MediaPlayer` thứ hai, đóng cửa sổ đọc chỉ ngắt event giao diện mà không tắt tiếng). Khi mở trình đọc sách khác trong lúc đang phát, `BookAudioBar` giữ nguyên 1 nguồn phát và hiện banner `"Mini-Player đang phát: ..."` + nút `Chuyển sang nghe sách này`.
+  - Tự tắt & giải phóng handle MP3 trên Mini-Player khi xóa sách (`DeleteBookAsync` / `LoadBooksAsync`), lưu bookmark & giải phóng tài nguyên khi đóng `MainWindow`/`App.OnExit`, và tự tạm dừng Mini-Player khi QualityPage bấm `"Nghe mốc"`.
+- **Kiểm chứng**:
+  - `dotnet build desktop/TranslateBook.csproj -c Release`: **0 Error, 0 Warning**.
+  - `dotnet test desktop.Tests/TranslateBook.Tests.csproj`: **67 passed, 0 failed** (`+7` test mới trong `desktop.Tests/AudioPlayerServiceTests.cs`).
+  - Kiểm tra thực tế kịch bản (a)–(e) bằng WPF `RenderTargetBitmap` (do session nền không có interactive desktop handle cho `PrintWindow`) + đọc visual tree text ở `1400x900` và `1000x650`; xác nhận mở lại phiên sau khi đóng Mini-Player ở `01:05` `ch03.mp3` `1.5x` khôi phục đúng `01:05/07:59`, `1.5x`. Đã xoá `working/tmp/ui_verify5/` và khôi phục `config.json` + `audio_bookmarks.json`.
+  - Lưu ý: âm thanh thực ra loa không thể nghe trực tiếp trong phiên nền tự động; hành vi `Play`/`Pause`/`Seek`/`Next`/`MediaEnded`/`MediaFailed` đã kiểm chứng qua `FakeMediaPlayerAdapter` + trạng thái `MediaPlayer` trong UI runner.
+
+### File đổi
+- `desktop/Services/AudioPlayerService.cs` (mới), `ReaderAudioHelper.cs`
+- `desktop/Views/Controls/MiniAudioPlayerBar.xaml` & `.xaml.cs` (mới)
+- `desktop/Views/Controls/BookAudioBar.xaml` & `.xaml.cs`
+- `desktop/Views/MainWindow.xaml` & `.xaml.cs`, `App.xaml.cs`
+- `desktop/Views/EpubPreviewWindow.xaml.cs`, `MdPreviewWindow.xaml.cs`
+- `desktop/ViewModels/MainViewModel.AudioUx.cs`, `MainViewModel.cs`, `MainViewModel.Quality.cs`
+- `desktop.Tests/AudioPlayerServiceTests.cs` (mới)
+- `docs/STATE.md` & `docs/session_log.md`
+
+### Còn dở
+- Không còn hạng mục UI nào tồn đọng của đợt Mini-Player; chờ người dùng duyệt commit message.
+
+### Git
+- Chưa commit — chờ người dùng duyệt.

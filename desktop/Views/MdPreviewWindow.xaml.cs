@@ -1330,7 +1330,7 @@ namespace TranslateBook.Views
 
             var key = Services.ReaderAudioHelper.BuildBookAudioKey(_bookSlug, _mdFilePath);
             var titles = FlattenMdTocItems().Select(t => t.Title).ToList();
-            AudioBar.Initialize(key, _mdFilePath, titles, _autoStartAudio);
+            AudioBar.Initialize(key, _bookTitle, _mdFilePath, "", titles, _autoStartAudio);
         }
 
         private void AudioBar_CreateAudioRequested(object? sender, EventArgs e)

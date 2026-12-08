@@ -345,6 +345,41 @@ public static partial class ReaderAudioHelper
         if (string.IsNullOrWhiteSpace(title)) return "";
         return NonAlphaNumRegex().Replace(title.Trim().ToLowerInvariant(), "");
     }
+
+    public static string FormatDuration(double seconds)
+    {
+        if (double.IsNaN(seconds) || double.IsInfinity(seconds) || seconds < 0)
+            seconds = 0;
+        var ts = TimeSpan.FromSeconds(seconds);
+        return ts.TotalHours >= 1
+            ? ts.ToString(@"hh\:mm\:ss")
+            : ts.ToString(@"mm\:ss");
+    }
+
+    public static string ResolveTrackDisplayTitle(AudioTrackInfo? track, IReadOnlyList<string>? tocTitles)
+    {
+        if (track == null) return "";
+        string display = track.SidecarTitle;
+        if (string.IsNullOrWhiteSpace(display) && tocTitles != null && tocTitles.Count > 0)
+        {
+            int tocIdx = MatchTocIndexForTrack(track, tocTitles);
+            if (tocIdx >= 0 && tocIdx < tocTitles.Count)
+                display = tocTitles[tocIdx];
+        }
+        if (string.IsNullOrWhiteSpace(display))
+        {
+            display = track.ChapterNumber.HasValue
+                ? $"Chương {track.ChapterNumber.Value}"
+                : Path.GetFileNameWithoutExtension(track.FilePath);
+        }
+        return display;
+    }
+
+    public static string FormatTrackCounter(AudioTrackInfo? track, int totalTracks)
+    {
+        if (track == null || totalTracks <= 0) return "";
+        return $"Phần {track.Index + 1}/{totalTracks} ({Path.GetFileName(track.FilePath)})";
+    }
 }
 
 public static class AudioBookmarkService

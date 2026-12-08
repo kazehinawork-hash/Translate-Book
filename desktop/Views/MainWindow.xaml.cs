@@ -65,7 +65,52 @@ namespace TranslateBook.Views
                 NavigateToBooks();
                 GlobalSearchBox?.Focus();
                 GlobalSearchBox?.SelectAll();
+                return;
             }
+
+            if (ShouldHandleGlobalPlayPause(
+                    e.Key,
+                    Keyboard.Modifiers,
+                    Keyboard.FocusedElement as DependencyObject,
+                    Services.AudioPlayerService.Instance.HasActiveSession))
+            {
+                Services.AudioPlayerService.Instance.TogglePlayPause();
+                e.Handled = true;
+            }
+        }
+
+        public static bool ShouldHandleGlobalPlayPause(
+            Key key,
+            ModifierKeys modifiers,
+            DependencyObject? focusedElement,
+            bool hasActiveSession)
+        {
+            if (!hasActiveSession || key != Key.Space)
+                return false;
+            if ((modifiers & ModifierKeys.Control) == ModifierKeys.Control)
+                return true;
+            if (modifiers != ModifierKeys.None)
+                return false;
+            return !IsInteractiveInputFocused(focusedElement);
+        }
+
+        public static bool IsInteractiveInputFocused(DependencyObject? element)
+        {
+            var cur = element;
+            while (cur != null)
+            {
+                if (cur is System.Windows.Controls.Primitives.TextBoxBase
+                    || cur is System.Windows.Controls.PasswordBox
+                    || cur is System.Windows.Controls.ComboBox
+                    || cur is System.Windows.Controls.Primitives.ButtonBase
+                    || cur is System.Windows.Controls.Slider)
+                {
+                    return true;
+                }
+
+                cur = VisualTreeHelper.GetParent(cur) ?? LogicalTreeHelper.GetParent(cur);
+            }
+            return false;
         }
 
         private void MainWindow_Loaded(object sender, RoutedEventArgs e)
@@ -87,8 +132,25 @@ namespace TranslateBook.Views
                 vm.LogCleared += OnLogCleared;
                 vm.PropertyChanged += Vm_PropertyChanged;
                 vm.NavigateToAudiobookRequested += OnNavigateToAudiobookRequested;
+                Services.AudioPlayerService.Instance.PlaybackWarning += AudioService_PlaybackWarning;
                 ApplyResponsiveLogPanel(ActualWidth);
             }
+        }
+
+        private void AudioService_PlaybackWarning(object? sender, string message)
+        {
+            Dispatcher.InvokeAsync(() =>
+            {
+                if (DataContext is ViewModels.MainViewModel vm)
+                    vm.AppendLog($"[Audio] {message}", "warning");
+                ShowSnackbar(message, isError: true);
+            });
+        }
+
+        private void MiniPlayerBar_OpenReaderRequested(object? sender, EventArgs e)
+        {
+            if (DataContext is ViewModels.MainViewModel vm)
+                vm.OpenMiniPlayerReaderCommand.Execute(null);
         }
 
         private void OnNavigateToAudiobookRequested(Models.BookStatus? book)
@@ -342,6 +404,8 @@ namespace TranslateBook.Views
 
         private void MainWindow_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
         {
+            Services.AudioPlayerService.Instance.PlaybackWarning -= AudioService_PlaybackWarning;
+            Services.AudioPlayerService.Instance.Shutdown();
             if (DataContext is ViewModels.MainViewModel vm)
             {
                 vm.LogBatchAdded -= OnLogBatchAdded;
