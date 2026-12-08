@@ -1648,81 +1648,8 @@ public partial class MainViewModel : ObservableObject
     }
 
     [RelayCommand]
-    private async Task GenerateFullAudiobookAsync(BookStatus book)
-    {
-        if (book == null || book.IsBusy) return;
-        if (_currentCts != null)
-        {
-            AppendLog("Đang có thao tác khác chạy, vui lòng đợi hoặc nhấn Hủy.", "warning");
-            return;
-        }
-
-        book.IsBusy = true;
-        book.BusyStatusText = "Đang khởi tạo Audio Toàn bộ...";
-        book.BusyProgressPercent = 5;
-        book.BusyDetailText = "Nạp model VieNeu-TTS Turbo & Chuẩn bị GPU RTX...";
-        IsVoiceBusy = true;
-        BusyMessage = $"Đang tạo mới toàn bộ audio: {book.Slug}...";
-        _currentCts = new CancellationTokenSource();
-        var ct = _currentCts.Token;
-
-        var useGpu = EffectiveAudioUseGpu;
-        var voice = EffectiveAudioVoice;
-        AppendLog($"🚀 BẮT ĐẦU TẠO AUDIO TOÀN BỘ SÁCH: {book.DisplayTitle} ({book.Slug})");
-        AppendLog($"  Cấu hình: GPU={useGpu}, voice={voice}, batch={AudioBatchSize}, Nhạc nền AI={AudioMusicAuto} (vol={AudioMusicVolume:0.00}), bitrate={AudioBitrate}, denoise={AudioRefDenoise}, ASR={AudioAsrCheck}, force=TRUE");
-        try
-        {
-            var ok = await _pipeline.RunAudiobookAsync(
-                book.Slug,
-                AudioTemperature.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture),
-                AudioTopK.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                AudioBitrate,
-                AudioReadTitles,
-                AudioMergeChapters,
-                force: true,
-                book.ChapterInput,
-                useGpu,
-                AudioBatchSize,
-                AudioMusicAuto,
-                AudioMusicVolume,
-                isSample: false,
-                sampleChars: 400,
-                asrCheck: AudioAsrCheck,
-                asrCerMax: AudioAsrCerMax,
-                asrRetries: AudioAsrRetries,
-                refDenoise: AudioRefDenoise,
-                modelDir: IsModelDirSupported ? AudioModelDir : null,
-                outDir: AudioOutDir,
-                voice: voice,
-                ct: ct);
-            if (ok)
-            {
-                book.BusyProgressPercent = 100;
-                book.BusyStatusText = "Hoàn tất";
-                book.BusyDetailText = "Tạo mới Audiobook toàn bộ thành công 100%";
-                AppendLog($"✨ HOÀN TẤT: Tạo toàn bộ audio thành công cho {book.Slug}!");
-            }
-            else AppendLog($"[Lỗi] Tạo audio toàn bộ thất bại: {book.Slug}", "error");
-        }
-        catch (OperationCanceledException)
-        {
-            AppendLog($"Đã hủy bỏ tạo audio: {book.Slug}", "warning");
-        }
-        catch (Exception ex)
-        {
-            AppendLog($"[Lỗi] {ex.Message}", "error");
-        }
-        finally
-        {
-            book.IsBusy = false;
-            book.BusyProgressPercent = -1;
-            book.BusyDetailText = "";
-            IsVoiceBusy = false;
-            BusyMessage = "";
-            _currentCts = null;
-            UpdateBookStatus(book);
-        }
-    }
+    private Task GenerateFullAudiobookAsync(BookStatus book)
+        => ExecuteAudiobookGenerationAsync(book, isAdvancedInvocation: IsAudioAdvancedMode, userIntentForce: AudioForceRegenerate);
 
     [RelayCommand]
     private async Task GenerateAudiobookAsync(BookStatus book)
@@ -1734,19 +1661,152 @@ public partial class MainViewModel : ObservableObject
             return;
         }
 
+        var voice = EffectiveAudioVoice;
+        var bookFolder = !string.IsNullOrWhiteSpace(book.FolderPath)
+            ? book.FolderPath
+            : Path.Combine(_projectRoot, "output", "books", book.Title);
+        var scan = AudioGenerationHelper.ScanExistingAudio(bookFolder);
+
+        if (!ConfirmMissingOnlyVoiceRiskIfNeeded(scan, voice))
+        {
+            AppendLog($"[Thông tin] Đã hủy tạo audio: {book.Slug}", "info");
+            return;
+        }
+
+        await RunAudiobookPipelineCoreAsync(book, effectiveForce: false);
+    }
+
+    internal async Task ExecuteAudiobookGenerationAsync(BookStatus? book, bool isAdvancedInvocation, bool userIntentForce)
+    {
+        if (book == null || book.IsBusy) return;
+        if (_currentCts != null)
+        {
+            AppendLog("Đang có thao tác khác chạy, vui lòng đợi hoặc nhấn Hủy.", "warning");
+            return;
+        }
+
+        var voice = EffectiveAudioVoice;
+        var bookFolder = !string.IsNullOrWhiteSpace(book.FolderPath)
+            ? book.FolderPath
+            : Path.Combine(_projectRoot, "output", "books", book.Title);
+        var scan = AudioGenerationHelper.ScanExistingAudio(bookFolder);
+
+        var plan = AudioGenerationHelper.DecideAudioGenerationForScope(
+            book.Mp3Count > 0 ? book.Mp3Count : scan.ExistingMp3Count,
+            book.TotalChapters,
+            book.ChapterInput,
+            scan.ExistingChapterNumbers,
+            isAdvancedMode: isAdvancedInvocation,
+            userForceFlag: userIntentForce);
+
+        bool effectiveForce = plan.Force;
+
+        if (plan.StartMode == AudioGenerationStartMode.AskConfirmation)
+        {
+            AudioGenerationChoice choice = AudioGenerationChoice.Cancel;
+            bool overwriteConfirmed = false;
+
+            var app = Application.Current;
+            if (app?.Dispatcher != null)
+            {
+                app.Dispatcher.Invoke(() =>
+                {
+                    var dlg = new Views.Controls.AudioOverwriteConfirmDialog(
+                        book.DisplayTitle,
+                        plan,
+                        voice,
+                        scan.Voices,
+                        scan.ExistingMp3Count,
+                        scan.MissingVoiceSidecarCount);
+                    if (app.MainWindow != null && app.MainWindow.IsLoaded)
+                        dlg.Owner = app.MainWindow;
+                    dlg.ShowDialog();
+                    choice = dlg.SelectedChoice;
+                    overwriteConfirmed = dlg.IsOverwriteConfirmed;
+                });
+            }
+
+            var (shouldRun, resolvedForce) = AudioGenerationHelper.ResolveDialogSelection(plan, choice, overwriteConfirmed);
+            if (!shouldRun)
+            {
+                AppendLog($"[Thông tin] Đã hủy tạo audio: {book.Slug}", "info");
+                return;
+            }
+            effectiveForce = resolvedForce;
+
+            if (!effectiveForce && !ConfirmMissingOnlyVoiceRiskIfNeeded(scan, voice))
+            {
+                AppendLog($"[Thông tin] Đã hủy tạo audio: {book.Slug}", "info");
+                return;
+            }
+        }
+        else if (!effectiveForce && AudioGenerationHelper.ShouldConfirmMissingOnlyVoiceRisk(scan, voice))
+        {
+            if (!ConfirmMissingOnlyVoiceRiskIfNeeded(scan, voice))
+            {
+                AppendLog($"[Thông tin] Đã hủy tạo audio: {book.Slug}", "info");
+                return;
+            }
+        }
+
+        await RunAudiobookPipelineCoreAsync(book, effectiveForce);
+    }
+
+    private static bool ConfirmMissingOnlyVoiceRiskIfNeeded(SidecarVoiceScanResult scan, string targetVoice)
+    {
+        if (!AudioGenerationHelper.ShouldConfirmMissingOnlyVoiceRisk(scan, targetVoice))
+            return true;
+
+        var notice = AudioGenerationHelper.BuildVoiceMismatchNotice(targetVoice, scan)
+            ?? $"{scan.ExistingMp3Count} chương cũ không có thông tin giọng đọc, có thể khác giọng {targetVoice}.";
+
+        bool proceed = true;
+        var app = Application.Current;
+        if (app?.Dispatcher != null)
+        {
+            app.Dispatcher.Invoke(() =>
+            {
+                var res = MessageBox.Show(
+                    $"{notice}\n\nBạn có muốn tiếp tục chỉ tạo các chương còn thiếu (giữ nguyên MP3 cũ) không?",
+                    "Cảnh báo nguy cơ lẫn giọng đọc",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Warning);
+                proceed = res == MessageBoxResult.Yes;
+            });
+        }
+        return proceed;
+    }
+
+    private async Task RunAudiobookPipelineCoreAsync(BookStatus book, bool effectiveForce)
+    {
+        if (book == null || book.IsBusy) return;
+        if (_currentCts != null)
+        {
+            AppendLog("Đang có thao tác khác chạy, vui lòng đợi hoặc nhấn Hủy.", "warning");
+            return;
+        }
+
+        var selectedScopeNums = AudioGenerationHelper.ParseChapterNumbers(book.ChapterInput);
+        var scopeDesc = AudioGenerationHelper.FormatChapterScope(selectedScopeNums);
+
         book.IsBusy = true;
-        book.BusyStatusText = "Đang tạo bù chương thiếu...";
+        book.BusyStatusText = effectiveForce
+            ? (!string.IsNullOrWhiteSpace(scopeDesc) ? $"Đang tạo lại {scopeDesc}..." : "Đang tạo lại toàn bộ Audio...")
+            : "Đang tạo các chương Audio...";
         book.BusyProgressPercent = 5;
-        book.BusyDetailText = "Kiểm tra MP3 các chương còn thiếu và nạp model...";
+        book.BusyDetailText = "Nạp model VieNeu-TTS Turbo & Chuẩn bị...";
         IsVoiceBusy = true;
-        BusyMessage = $"Đang tạo tiếp audio thiếu: {book.Slug}...";
+        BusyMessage = effectiveForce
+            ? (!string.IsNullOrWhiteSpace(scopeDesc) ? $"Đang tạo lại {scopeDesc}: {book.Slug}..." : $"Đang tạo lại toàn bộ audio: {book.Slug}...")
+            : $"Đang tạo audio: {book.Slug}...";
         _currentCts = new CancellationTokenSource();
         var ct = _currentCts.Token;
 
         var useGpu = EffectiveAudioUseGpu;
         var voice = EffectiveAudioVoice;
-        AppendLog($"🔧 BẮT ĐẦU TẠO TIẾP CHƯƠNG AUDIO THIẾU: {book.DisplayTitle} ({book.Slug})");
-        AppendLog($"  Chế độ tạo bù: Chỉ tạo các chương còn thiếu, giữ nguyên các file MP3 đã có (voice={voice}, GPU={useGpu}).");
+        AppendLog($"🚀 BẮT ĐẦU TẠO AUDIO: {book.DisplayTitle} ({book.Slug})");
+        AppendLog(AudioGenerationHelper.BuildExecutionModeLogText(effectiveForce, scopeDesc));
+        AppendLog($"  Cấu hình: GPU={useGpu}, voice={voice}, batch={AudioBatchSize}, Nhạc nền AI={AudioMusicAuto} (vol={AudioMusicVolume:0.00}), bitrate={AudioBitrate}, denoise={AudioRefDenoise}, ASR={AudioAsrCheck}, force={effectiveForce.ToString().ToLowerInvariant()}");
         try
         {
             var ok = await _pipeline.RunAudiobookAsync(
@@ -1756,7 +1816,7 @@ public partial class MainViewModel : ObservableObject
                 AudioBitrate,
                 AudioReadTitles,
                 AudioMergeChapters,
-                AudioForceRegenerate,
+                force: effectiveForce,
                 book.ChapterInput,
                 useGpu,
                 AudioBatchSize,
@@ -1772,18 +1832,32 @@ public partial class MainViewModel : ObservableObject
                 outDir: AudioOutDir,
                 voice: voice,
                 ct: ct);
-            if (ok)
-            {
-                book.BusyProgressPercent = 100;
-                book.BusyStatusText = "Hoàn tất";
-                book.BusyDetailText = "Tạo Audiobook thành công 100%";
-                AppendLog($"Audio hoàn thành: {book.Slug}");
-            }
-            else AppendLog($"[Lỗi] Tạo audio thất bại: {book.Slug}", "error");
+
+            var outcome = AudioGenerationHelper.EvaluatePipelineOutcome(
+                ok,
+                wasCanceled: ct.IsCancellationRequested,
+                effectiveForce,
+                book.Slug,
+                scopeDesc);
+
+            if (outcome.FinalProgressPercent >= 0)
+                book.BusyProgressPercent = outcome.FinalProgressPercent;
+            if (!string.IsNullOrEmpty(outcome.BusyStatusText))
+                book.BusyStatusText = outcome.BusyStatusText;
+            book.BusyDetailText = outcome.BusyDetailText;
+            AppendLog(outcome.LogMessage, outcome.LogLevel);
         }
         catch (OperationCanceledException)
         {
-            AppendLog($"Đã hủy bỏ tạo audio: {book.Slug}");
+            var outcome = AudioGenerationHelper.EvaluatePipelineOutcome(
+                success: false,
+                wasCanceled: true,
+                effectiveForce,
+                book.Slug,
+                scopeDesc);
+            book.BusyStatusText = outcome.BusyStatusText;
+            book.BusyDetailText = outcome.BusyDetailText;
+            AppendLog(outcome.LogMessage, outcome.LogLevel);
         }
         catch (Exception ex)
         {

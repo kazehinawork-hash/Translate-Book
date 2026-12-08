@@ -274,16 +274,14 @@ public partial class MainViewModel
     }
 
     /// <summary>
-    /// Nút tạo/bù audio thân thiện ở chế độ Cơ bản: tự chọn tạo mới hoặc tạo bù chương còn thiếu.
+    /// Nút "Tạo audio" ở chế độ Cơ bản: sách 0 MP3 chạy thẳng (force=false),
+    /// sách đã có MP3 luôn mở hộp thoại xác nhận 3 lựa chọn (không bao giờ ghi đè ngầm).
     /// </summary>
     [RelayCommand]
     private async Task CreateBasicAudioAsync(BookStatus? book)
     {
         if (book == null) return;
-        if (book.HasAudio && book.NeedsMissingAudioChapters)
-            await GenerateAudiobookAsync(book);
-        else
-            await GenerateFullAudiobookAsync(book);
+        await ExecuteAudiobookGenerationAsync(book, isAdvancedInvocation: false, userIntentForce: false);
     }
 
     [RelayCommand]

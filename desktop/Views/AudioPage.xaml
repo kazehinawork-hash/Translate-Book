@@ -5,6 +5,7 @@
       xmlns:models="clr-namespace:TranslateBook.Models"
       xmlns:services="clr-namespace:TranslateBook.Services"
       Loaded="Page_Loaded"
+      ScrollViewer.CanContentScroll="False"
       TextOptions.TextFormattingMode="Display"
       TextOptions.TextRenderingMode="ClearType"
       RenderOptions.ClearTypeHint="Enabled"
@@ -652,14 +653,13 @@
                                                            Style="{StaticResource InteractiveButton}"/>
                                             </Grid>
 
-                                            <!-- Nút Tạo bù chương thiếu hiện rõ nếu đã có một phần -->
-                                            <ui:Button Grid.Row="1" Margin="0,6,0,0" Content="Tạo bù chương thiếu"
-                                                       Icon="{ui:SymbolIcon Wrench24}" Height="32" HorizontalAlignment="Stretch"
-                                                       Visibility="{Binding NeedsMissingAudioChapters, Converter={StaticResource BoolToVisibilityConverter}}"
-                                                       ToolTip="Chỉ tạo tiếp các chương chưa có audio, giữ nguyên các chương đã xong"
-                                                       Command="{Binding DataContext.GenerateAudiobookCommand, RelativeSource={RelativeSource AncestorType={x:Type Page}}}"
-                                                       CommandParameter="{Binding}"
-                                                       Style="{StaticResource InteractiveButton}"/>
+                                            <!-- Dòng trạng thái nhỏ cho biết nút Tạo audio sẽ làm gì -->
+                                            <TextBlock Grid.Row="1" Margin="2,5,2,0"
+                                                       Text="{Binding BasicAudioActionHint}"
+                                                       FontSize="10.5"
+                                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                                       TextTrimming="CharacterEllipsis"
+                                                       ToolTip="{Binding BasicAudioActionHint}"/>
                                         </Grid>
 
                                         <!-- Nút chế độ NÂNG CAO (giữ nguyên toàn bộ thao tác) -->
@@ -675,9 +675,9 @@
                                                     <ColumnDefinition Width="6"/>
                                                     <ColumnDefinition Width="Auto"/>
                                                 </Grid.ColumnDefinitions>
-                                                <ui:Button Grid.Column="0" Content="Tạo Audio Toàn bộ"
+                                                <ui:Button Grid.Column="0" Content="Tạo audio"
                                                            Icon="{ui:SymbolIcon Headphones24}" Height="34" FontSize="12"
-                                                           ToolTip="Tạo mới toàn bộ Audiobook từ đầu (xóa cache và tạo lại toàn bộ các chương)"
+                                                           ToolTip="Tạo audio theo cờ --force: TẮT = chỉ tạo chương thiếu; BẬT &amp; đã có MP3 = hỏi xác nhận trước khi ghi đè"
                                                            Command="{Binding DataContext.GenerateFullAudiobookCommand, RelativeSource={RelativeSource AncestorType={x:Type Page}}}"
                                                            CommandParameter="{Binding}">
                                                     <ui:Button.Style>
@@ -715,8 +715,8 @@
                                             </Grid>
 
                                             <ui:Button Icon="{ui:SymbolIcon Wrench24}" Margin="0,6,0,0"
-                                                       Content="Tạo bù chương thiếu" Height="34" HorizontalAlignment="Stretch"
-                                                       ToolTip="Chỉ tạo tiếp các chương audio còn thiếu, giữ nguyên các file MP3 đã có"
+                                                       Content="Chỉ tạo các chương còn thiếu" Height="34" HorizontalAlignment="Stretch"
+                                                       ToolTip="Chỉ tạo tiếp các chương audio còn thiếu (luôn force=false, giữ nguyên file MP3 đã có)"
                                                        Command="{Binding DataContext.GenerateAudiobookCommand, RelativeSource={RelativeSource AncestorType={x:Type Page}}}"
                                                        CommandParameter="{Binding}">
                                                 <ui:Button.Style>

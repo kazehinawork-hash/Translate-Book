@@ -39,12 +39,14 @@ public partial class BookStatus : ObservableObject
     [NotifyPropertyChangedFor(nameof(ListenButtonText))]
     [NotifyPropertyChangedFor(nameof(ListenButtonToolTip))]
     [NotifyPropertyChangedFor(nameof(AudioProgressPercent))]
+    [NotifyPropertyChangedFor(nameof(BasicAudioActionHint))]
     private int _mp3Count;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(AudioChapterStatusText))]
     [NotifyPropertyChangedFor(nameof(NeedsMissingAudioChapters))]
     [NotifyPropertyChangedFor(nameof(AudioProgressPercent))]
+    [NotifyPropertyChangedFor(nameof(BasicAudioActionHint))]
     private int _totalChapters;
     
     [ObservableProperty] 
@@ -201,6 +203,7 @@ public partial class BookStatus : ObservableObject
     public bool HasAudio => Mp3Count > 0;
     public bool NeedsMissingAudioChapters => Mp3Count > 0 && TotalChapters > 0 && Mp3Count < TotalChapters;
     public string AudioChapterStatusText => Services.BookDisplayHelper.FormatAudioChapterStatus(Mp3Count, TotalChapters);
+    public string BasicAudioActionHint => Services.AudioGenerationHelper.FormatBasicActionHint(Mp3Count, TotalChapters);
     public string ListenButtonText => Mp3Count > 0 ? "Nghe" : "Chưa có audio";
     public string ListenButtonToolTip => Mp3Count > 0
         ? "Mở trình đọc với audio sẵn sàng phát"
