@@ -1596,7 +1596,8 @@ namespace TranslateBook.Views
 
                 var titles = _flatToc.Select(t => t.Title).ToList();
                 var key = ReaderAudioHelper.BuildBookAudioKey(null, _epubFilePath);
-                AudioBar.Initialize(key, _epubFilePath, titles, _autoStartAudio);
+                var title = Path.GetFileNameWithoutExtension(_epubFilePath);
+                AudioBar.Initialize(key, title, _epubFilePath, "", titles, _autoStartAudio);
             }
             catch (Exception ex)
             {

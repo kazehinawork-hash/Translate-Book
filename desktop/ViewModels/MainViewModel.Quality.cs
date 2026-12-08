@@ -253,6 +253,9 @@ public partial class MainViewModel
         double seekSec = Math.Max(0, (chapter.WorstTimestampSeconds ?? 0) - 2.0);
         try
         {
+            if (AudioPlayerService.Instance.IsPlaying)
+                AudioPlayerService.Instance.Pause();
+
             _qaAudioPlayer ??= new System.Windows.Media.MediaPlayer();
             _qaAudioPlayer.Stop();
             _qaAudioPlayer.Open(new Uri(chapter.Mp3Path));

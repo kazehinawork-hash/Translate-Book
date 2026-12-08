@@ -586,6 +586,18 @@ public partial class MainViewModel : ObservableObject
             RebuildOutputBookRows();
             foreach (var book in inputBooks) InputBooks.Add(book);
 
+            // Nếu cuốn đang phát trên Mini-Player không còn tồn tại trong OutputBooks -> dừng & ẩn Mini-Player
+            var activeAudioSvc = AudioPlayerService.Instance;
+            if (activeAudioSvc.HasActiveSession)
+            {
+                bool stillAvailable = OutputBooks.Any(b => b.HasAudio &&
+                    (string.Equals(ReaderAudioHelper.BuildBookAudioKey(b.Slug, b.FolderPath), activeAudioSvc.BookKey, StringComparison.OrdinalIgnoreCase)
+                     || (!string.IsNullOrWhiteSpace(b.FolderPath)
+                         && string.Equals(b.FolderPath, activeAudioSvc.BookFileOrFolderPath, StringComparison.OrdinalIgnoreCase))));
+                if (!stillAvailable)
+                    activeAudioSvc.StopAndCloseSession();
+            }
+
             // Cập nhật các chỉ số Dashboard Analytics (không cộng trùng input/da-audio với OutputBooks)
             PendingBooksCount = InputBooks.Count;
             TranslatedBooksCount = OutputBooks.Count(b => b.HasViMd || b.HasEpub);
@@ -839,6 +851,9 @@ public partial class MainViewModel : ObservableObject
             }
             else
             {
+                // Giải phóng handle MP3 nếu Mini-Player đang phát đúng cuốn này trước khi xoá thư mục Output
+                AudioPlayerService.Instance.StopAndHideIfBook(book.Slug, book.FolderPath);
+
                 // Xóa toàn bộ output + working, giữ lại input
                 var possibleOutDirs = new List<string>
                 {

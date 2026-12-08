@@ -114,4 +114,14 @@ public partial class App : Application
         // Đồng bộ giao diện với theme hệ thống (dark/light) một lần.
         ApplicationThemeManager.ApplySystemTheme();
     }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        try
+        {
+            Services.AudioPlayerService.Instance.Dispose();
+        }
+        catch { }
+        base.OnExit(e);
+    }
 }

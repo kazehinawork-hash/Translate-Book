@@ -1,0 +1,212 @@
+<UserControl x:Class="TranslateBook.Views.Controls.MiniAudioPlayerBar"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+             SizeChanged="MiniAudioPlayerBar_SizeChanged"
+             Visibility="Collapsed">
+    <UserControl.Resources>
+        <BooleanToVisibilityConverter x:Key="BoolToVisibility"/>
+    </UserControl.Resources>
+
+    <Border Height="62" Margin="8,0,8,8" Padding="12,5" CornerRadius="12"
+            Background="{DynamicResource GlassElementBackground2Brush}"
+            BorderBrush="{DynamicResource GlassGradientBorderBrush}" BorderThickness="1">
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition x:Name="InfoColumn" Width="225"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+
+            <!-- Cột trái: Avatar/Bìa + Tên sách + Chương đang nghe -->
+            <Grid Grid.Column="0" VerticalAlignment="Center" Margin="0,0,8,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+
+                <Grid Grid.Column="0" Width="38" Height="46" Margin="0,0,10,0" VerticalAlignment="Center">
+                    <Border CornerRadius="6" Background="{DynamicResource AccentFillColorDefaultBrush}">
+                        <Border.Style>
+                            <Style TargetType="Border">
+                                <Setter Property="Visibility" Value="Collapsed"/>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Player.CoverPath}" Value="">
+                                        <Setter Property="Visibility" Value="Visible"/>
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding Player.CoverPath}" Value="{x:Null}">
+                                        <Setter Property="Visibility" Value="Visible"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Border.Style>
+                        <TextBlock Text="{Binding Player.BookInitial}" FontSize="15" FontWeight="Bold"
+                                   Foreground="{DynamicResource TextOnAccentFillColorPrimaryBrush}"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Border>
+                    <Border CornerRadius="6" ClipToBounds="True">
+                        <Border.Style>
+                            <Style TargetType="Border">
+                                <Setter Property="Visibility" Value="Visible"/>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Player.CoverPath}" Value="">
+                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding Player.CoverPath}" Value="{x:Null}">
+                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Border.Style>
+                        <Image Source="{Binding Player.CoverPath}" Stretch="UniformToFill"
+                               RenderOptions.BitmapScalingMode="HighQuality"/>
+                    </Border>
+                </Grid>
+
+                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <TextBlock x:Name="MiniBookTitle"
+                               Text="{Binding Player.BookTitle}"
+                               FontSize="12" FontWeight="Bold"
+                               Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                               TextTrimming="CharacterEllipsis"
+                               ToolTip="{Binding Player.BookTitle}"
+                               AutomationProperties.Name="MiniBookTitle"/>
+                    <TextBlock x:Name="MiniChapterLabel"
+                               Text="{Binding Player.CurrentChapterName}"
+                               FontSize="11" Margin="0,1,0,0"
+                               Foreground="#00F0FF" FontWeight="SemiBold"
+                               TextTrimming="CharacterEllipsis"
+                               ToolTip="{Binding Player.TrackCounterText}"
+                               AutomationProperties.Name="MiniChapterLabel"/>
+                </StackPanel>
+            </Grid>
+
+            <!-- Cột giữa: Điều khiển phát & thanh tiến độ kéo được -->
+            <Grid Grid.Column="1" VerticalAlignment="Center" Margin="6,0">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+
+                <StackPanel Grid.Row="0" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,0,0,2">
+                    <Button x:Name="BtnPrev" Width="28" Height="26" Margin="0,0,4,0"
+                            Click="BtnPrev_Click" IsEnabled="{Binding Player.CanGoPrevious}"
+                            ToolTip="Chương trước" Style="{StaticResource GlassIconButton}"
+                            AutomationProperties.Name="MiniPrevChapter">
+                        <ui:SymbolIcon Symbol="Previous20" FontSize="13" Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
+                    </Button>
+                    <Button x:Name="BtnSkipBack" Content="-15s" Height="26" Padding="7,0" FontSize="10.5" Margin="0,0,5,0"
+                            Click="BtnSkipBack_Click" ToolTip="Tua lùi 15 giây" Style="{StaticResource GlassPlainButton}"
+                            AutomationProperties.Name="MiniSkipBack"/>
+                    <Button x:Name="BtnPlayPause" Width="34" Height="28" Margin="0,0,5,0"
+                            Click="BtnPlayPause_Click"
+                            ToolTip="Phát / Tạm dừng (Ctrl+Space hoặc Space khi không gõ chữ)"
+                            Style="{StaticResource GlassIconButton}"
+                            AutomationProperties.Name="MiniPlayPause">
+                        <ui:SymbolIcon x:Name="IconPlayPause" Symbol="Play24" FontSize="16" Foreground="#00F0FF"/>
+                    </Button>
+                    <Button x:Name="BtnSkipForward" Content="+15s" Height="26" Padding="7,0" FontSize="10.5" Margin="0,0,4,0"
+                            Click="BtnSkipForward_Click" ToolTip="Tua tới 15 giây" Style="{StaticResource GlassPlainButton}"
+                            AutomationProperties.Name="MiniSkipForward"/>
+                    <Button x:Name="BtnNext" Width="28" Height="26"
+                            Click="BtnNext_Click" IsEnabled="{Binding Player.CanGoNext}"
+                            ToolTip="Chương tiếp theo" Style="{StaticResource GlassIconButton}"
+                            AutomationProperties.Name="MiniNextChapter">
+                        <ui:SymbolIcon Symbol="Next20" FontSize="13" Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
+                    </Button>
+                </StackPanel>
+
+                <Grid Grid.Row="1">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name="TxtCurrentTime" Grid.Column="0"
+                               Text="{Binding Player.CurrentTimeText}"
+                               FontSize="10.5" MinWidth="36" VerticalAlignment="Center" Margin="0,0,6,0"
+                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                               AutomationProperties.Name="MiniCurrentTime"/>
+                    <Slider x:Name="ProgressSlider" Grid.Column="1" Minimum="0" Maximum="100" VerticalAlignment="Center"
+                            Thumb.DragStarted="ProgressSlider_DragStarted"
+                            Thumb.DragCompleted="ProgressSlider_DragCompleted"
+                            ValueChanged="ProgressSlider_ValueChanged"
+                            AutomationProperties.Name="MiniProgressSlider"/>
+                    <TextBlock x:Name="TxtTotalTime" Grid.Column="2"
+                               Text="{Binding Player.TotalTimeText}"
+                               FontSize="10.5" MinWidth="36" TextAlignment="Right" VerticalAlignment="Center" Margin="6,0,0,0"
+                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                               AutomationProperties.Name="MiniTotalTime"/>
+                </Grid>
+            </Grid>
+
+            <!-- Cột phải: Tốc độ, Âm lượng (ẩn vào popup khi hẹp), Mở trình đọc, Đóng -->
+            <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0,0,0">
+                <StackPanel x:Name="WideAudioControls" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
+                    <ComboBox x:Name="CmbSpeed" Width="68" Height="28" FontSize="11" Margin="0,0,8,0"
+                              SelectedIndex="1" SelectionChanged="CmbSpeed_SelectionChanged"
+                              ToolTip="Tốc độ phát" Style="{StaticResource GlassComboBox}">
+                        <ComboBoxItem Content="0.75x" Tag="0.75"/>
+                        <ComboBoxItem Content="1x" Tag="1.0"/>
+                        <ComboBoxItem Content="1.25x" Tag="1.25"/>
+                        <ComboBoxItem Content="1.5x" Tag="1.5"/>
+                        <ComboBoxItem Content="2x" Tag="2.0"/>
+                    </ComboBox>
+                    <ui:SymbolIcon Symbol="Speaker224" FontSize="14" Margin="0,0,5,0"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" VerticalAlignment="Center"/>
+                    <Slider x:Name="VolumeSlider" Width="68" Minimum="0" Maximum="1" Value="0.8"
+                            VerticalAlignment="Center" ValueChanged="VolumeSlider_ValueChanged" ToolTip="Âm lượng"/>
+                </StackPanel>
+
+                <!-- Nút tuỳ chọn Tốc độ & Âm lượng cho cửa sổ hẹp (<= 1120px) -->
+                <Button x:Name="BtnNarrowOptions" Width="30" Height="28" Margin="0,0,6,0"
+                        Visibility="Collapsed" Click="BtnNarrowOptions_Click"
+                        ToolTip="Tốc độ phát &amp; Âm lượng" Style="{StaticResource GlassIconButton}"
+                        AutomationProperties.Name="MiniAudioOptions">
+                    <ui:SymbolIcon Symbol="Speaker224" FontSize="14" Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
+                </Button>
+
+                <Popup x:Name="NarrowOptionsPopup" PlacementTarget="{Binding ElementName=BtnNarrowOptions}"
+                       Placement="Top" StaysOpen="False" AllowsTransparency="True">
+                    <Border Padding="12,10" CornerRadius="10"
+                            Background="{DynamicResource GlassElementBackground2Brush}"
+                            BorderBrush="{DynamicResource GlassGradientBorderBrush}" BorderThickness="1">
+                        <StackPanel Width="180">
+                            <TextBlock Text="Tốc độ phát" FontSize="11" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,4"/>
+                            <ComboBox x:Name="CmbSpeedPopup" Height="30" FontSize="11.5" Margin="0,0,0,10"
+                                      SelectedIndex="1" SelectionChanged="CmbSpeedPopup_SelectionChanged"
+                                      Style="{StaticResource GlassComboBox}">
+                                <ComboBoxItem Content="0.75x" Tag="0.75"/>
+                                <ComboBoxItem Content="1x" Tag="1.0"/>
+                                <ComboBoxItem Content="1.25x" Tag="1.25"/>
+                                <ComboBoxItem Content="1.5x" Tag="1.5"/>
+                                <ComboBoxItem Content="2x" Tag="2.0"/>
+                            </ComboBox>
+                            <TextBlock Text="Âm lượng" FontSize="11" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,4"/>
+                            <Slider x:Name="VolumeSliderPopup" Minimum="0" Maximum="1" Value="0.8"
+                                    ValueChanged="VolumeSliderPopup_ValueChanged"/>
+                        </StackPanel>
+                    </Border>
+                </Popup>
+
+                <Button x:Name="BtnOpenReader" Height="30" Padding="10,0" FontSize="11.5" Margin="0,0,6,0"
+                        Click="BtnOpenReader_Click" Style="{StaticResource GlassPlainButton}"
+                        ToolTip="Mở cửa sổ đọc sách đang phát"
+                        AutomationProperties.Name="MiniOpenReader">
+                    <StackPanel Orientation="Horizontal">
+                        <ui:SymbolIcon Symbol="BookOpen24" FontSize="14" Foreground="#00F0FF" Margin="0,0,5,0"/>
+                        <TextBlock x:Name="TxtOpenReaderLabel" Text="Mở trình đọc" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                    </StackPanel>
+                </Button>
+
+                <Button x:Name="BtnClose" Width="30" Height="30" Click="BtnClose_Click"
+                        ToolTip="Dừng phát và ẩn Mini-Player" Style="{StaticResource GlassIconButton}"
+                        AutomationProperties.Name="MiniClosePlayer">
+                    <ui:SymbolIcon Symbol="Dismiss20" FontSize="13" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                </Button>
+            </StackPanel>
+        </Grid>
+    </Border>
+</UserControl>

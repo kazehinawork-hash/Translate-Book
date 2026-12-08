@@ -307,37 +307,98 @@ public partial class MainViewModel
             return;
         }
 
-        var app = Application.Current;
-        if (app == null) return;
-
-        // Tìm file đọc tốt nhất: ưu tiên EpubPreviewWindow nếu có .epub ở gốc thư mục sách (theo luồng EPUB+Audio),
-        // nếu chỉ có final/vi.md / tamngu.md thì mở MdPreviewWindow. Cả hai đều có BookAudioBar.
         var bookFolder = !string.IsNullOrWhiteSpace(book.FolderPath) && Directory.Exists(book.FolderPath)
             ? book.FolderPath
             : Path.Combine(_projectRoot, "output", "books", book.Title);
 
         var epubPath = FindPreviewEpub(bookFolder);
+        var mdPath = ResolveBestMdPath(book, out _, out _);
+        var key = ReaderAudioHelper.BuildBookAudioKey(book.Slug, bookFolder);
+
+        var ok = AudioPlayerService.Instance.LoadOrResumeBook(new AudioBookRequest
+        {
+            BookKey = key,
+            BookSlug = book.Slug,
+            BookTitle = book.DisplayTitle,
+            BookInitial = book.Initial,
+            CoverPath = book.CoverPath ?? "",
+            BookFileOrFolderPath = bookFolder,
+            EpubPath = epubPath ?? "",
+            MdPath = mdPath ?? ""
+        }, autoPlay: true);
+
+        if (ok)
+        {
+            AppendLog($"🎧 Đang phát trên Mini-Player: {book.DisplayTitle}");
+        }
+        else
+        {
+            var msg = $"Không tìm thấy file MP3 hợp lệ trong '{book.DisplayTitle}'.";
+            AppendLog($"[Cảnh báo] {msg}", "warning");
+            ShowSnackbarSafe(msg, isError: true);
+        }
+    }
+
+    [RelayCommand]
+    private void OpenMiniPlayerReader()
+    {
+        var svc = AudioPlayerService.Instance;
+        if (!svc.HasActiveSession) return;
+
+        var app = Application.Current;
+        if (app == null) return;
+
+        var book = OutputBooks.FirstOrDefault(b =>
+            (!string.IsNullOrWhiteSpace(svc.BookSlug) && string.Equals(b.Slug, svc.BookSlug, StringComparison.OrdinalIgnoreCase))
+            || (!string.IsNullOrWhiteSpace(svc.BookFileOrFolderPath) && string.Equals(b.FolderPath, svc.BookFileOrFolderPath, StringComparison.OrdinalIgnoreCase)));
+
+        var epubPath = svc.EpubPath;
+        if ((string.IsNullOrEmpty(epubPath) || !File.Exists(epubPath)) && !string.IsNullOrWhiteSpace(svc.BookFileOrFolderPath))
+            epubPath = FindPreviewEpub(svc.BookFileOrFolderPath);
+
         if (!string.IsNullOrEmpty(epubPath) && File.Exists(epubPath))
         {
             app.Dispatcher.InvokeAsync(() =>
             {
                 try
                 {
-                    var win = new EpubPreviewWindow(epubPath, autoStartAudio: true);
-                    win.RequestCreateAudio += (_, _) => NavigateToAudiobookForBook(book);
+                    var win = new EpubPreviewWindow(epubPath, autoStartAudio: false);
+                    if (book != null)
+                        win.RequestCreateAudio += (_, _) => NavigateToAudiobookForBook(book);
                     if (app.MainWindow != null) win.Owner = app.MainWindow;
                     win.Show();
-                    AppendLog($"🎧 Đang mở trình nghe & đọc EPUB: {book.DisplayTitle}");
+                    AppendLog($"📖 Đang mở trình đọc EPUB (đồng bộ Mini-Player): {svc.BookTitle}");
                 }
                 catch (Exception ex)
                 {
-                    AppendLog($"[Lỗi] Mở trình nghe EPUB: {ex.Message}", "error");
+                    AppendLog($"[Lỗi] Mở trình đọc EPUB: {ex.Message}", "error");
                 }
             });
             return;
         }
 
-        OpenMdPreviewForBook(book, autoStartAudio: true);
+        if (book != null)
+        {
+            OpenMdPreviewForBook(book, autoStartAudio: false);
+            return;
+        }
+
+        if (!string.IsNullOrEmpty(svc.MdPath) && File.Exists(svc.MdPath))
+        {
+            app.Dispatcher.InvokeAsync(() =>
+            {
+                try
+                {
+                    var win = new MdPreviewWindow(svc.MdPath, svc.BookTitle, svc.BookSlug, autoStartAudio: false);
+                    if (app.MainWindow != null) win.Owner = app.MainWindow;
+                    win.Show();
+                }
+                catch (Exception ex)
+                {
+                    AppendLog($"[Lỗi] Mở Trình đọc MD: {ex.Message}", "error");
+                }
+            });
+        }
     }
 
     private void OpenMdPreviewForBook(BookStatus book, bool autoStartAudio)

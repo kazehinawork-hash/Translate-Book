@@ -4,6 +4,7 @@
         xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
         xmlns:vm="clr-namespace:TranslateBook.ViewModels"
         xmlns:views="clr-namespace:TranslateBook.Views"
+        xmlns:controls="clr-namespace:TranslateBook.Views.Controls"
         Title="Translate Book" Width="1180" Height="780" MinWidth="960" MinHeight="600"
         WindowStartupLocation="CenterScreen"
         WindowBackdropType="Acrylic" ExtendsContentIntoTitleBar="True" WindowCornerPreference="Round"
@@ -33,6 +34,7 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
         <ui:TitleBar Grid.Row="0" Title="Translate Book" Icon="{ui:SymbolIcon Library24}">
@@ -472,6 +474,10 @@
                 </StackPanel>
             </Border>
         </Grid>
+
+        <!-- Mini-Player nổi ở đáy cửa sổ chính (hiện trên mọi trang khi đang nghe audiobook) -->
+        <controls:MiniAudioPlayerBar x:Name="MiniPlayerBar" Grid.Row="2"
+                                     OpenReaderRequested="MiniPlayerBar_OpenReaderRequested"/>
 
         <ui:SnackbarPresenter x:Name="SnackbarPresenter" Grid.Row="0" Grid.RowSpan="2" Margin="0,0,12,12"
                               HorizontalAlignment="Right" VerticalAlignment="Bottom" Width="380"/>

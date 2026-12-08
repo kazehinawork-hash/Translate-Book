@@ -1,14 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Globalization;
 using System.IO;
-using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
-using System.Windows.Media;
-using System.Windows.Threading;
 using TranslateBook.Services;
 using Wpf.Ui.Controls;
 
@@ -16,24 +14,20 @@ namespace TranslateBook.Views.Controls;
 
 public partial class BookAudioBar : UserControl
 {
-    private MediaPlayer? _mediaPlayer;
-    private DispatcherTimer? _timer;
-    private List<AudioTrackInfo> _tracks = new();
+    private AudioPlayerService _service = AudioPlayerService.Instance;
+    private AudioBookRequest? _localRequest;
+    private List<AudioTrackInfo> _localTracks = new();
     private IReadOnlyList<string> _tocTitles = Array.Empty<string>();
     private string _bookKey = "";
-    private int _currentTrackIndex = -1;
     private bool _isDraggingSlider;
-    private bool _isPlaying;
-    private double _speedRatio = 1.0;
-    private double _pendingSeekSeconds;
-    private bool _pendingAutoPlay;
-    private DateTime _lastBookmarkSaveUtc = DateTime.MinValue;
+    private bool _isSyncingUi;
 
     public event EventHandler? CreateAudioRequested;
     public event EventHandler<AudioTrackInfo>? TrackChanged;
 
-    public bool HasAudio => _tracks.Count > 0;
-    public bool IsPlaying => _isPlaying;
+    public bool HasAudio => _localTracks.Count > 0;
+    public bool IsPlaying => IsBoundToSharedBook && _service.IsPlaying;
+    private bool IsBoundToSharedBook => _service.IsSameBook(_bookKey);
 
     public BookAudioBar()
     {
@@ -41,14 +35,66 @@ public partial class BookAudioBar : UserControl
     }
 
     public void Initialize(string bookKey, string bookFileOrFolderPath, IReadOnlyList<string>? tocTitles = null, bool autoPlay = false)
+        => Initialize(bookKey, "", bookFileOrFolderPath, "", tocTitles, autoPlay, null);
+
+    public void Initialize(
+        string bookKey,
+        string bookTitle,
+        string bookFileOrFolderPath,
+        string coverPath = "",
+        IReadOnlyList<string>? tocTitles = null,
+        bool autoPlay = false,
+        AudioPlayerService? sharedService = null)
     {
-        DisposePlayerOnly();
+        UnsubscribeService();
+        if (sharedService != null)
+            _service = sharedService;
 
-        _bookKey = string.IsNullOrWhiteSpace(bookKey) ? bookFileOrFolderPath : bookKey;
+        var rootFolder = ReaderAudioHelper.ResolveBookRootFolder(bookFileOrFolderPath);
+        _bookKey = ReaderAudioHelper.BuildBookAudioKey(bookKey, bookFileOrFolderPath);
         _tocTitles = tocTitles ?? Array.Empty<string>();
-        _tracks = ReaderAudioHelper.LoadTracksForBook(bookFileOrFolderPath);
+        _localTracks = ReaderAudioHelper.LoadTracksForBook(bookFileOrFolderPath);
 
-        if (_tracks.Count == 0)
+        string displayTitle = !string.IsNullOrWhiteSpace(bookTitle)
+            ? bookTitle
+            : Path.GetFileName(rootFolder);
+        if (string.IsNullOrWhiteSpace(displayTitle))
+            displayTitle = _bookKey;
+
+        string epubPath = "";
+        if (!string.IsNullOrEmpty(bookFileOrFolderPath) && bookFileOrFolderPath.EndsWith(".epub", StringComparison.OrdinalIgnoreCase))
+            epubPath = bookFileOrFolderPath;
+        else if (!string.IsNullOrEmpty(rootFolder) && Directory.Exists(rootFolder))
+        {
+            var foundEpubs = Directory.GetFiles(rootFolder, "*.epub");
+            if (foundEpubs.Length > 0) epubPath = foundEpubs[0];
+        }
+
+        string mdPath = "";
+        if (!string.IsNullOrEmpty(bookFileOrFolderPath) && bookFileOrFolderPath.EndsWith(".md", StringComparison.OrdinalIgnoreCase))
+            mdPath = bookFileOrFolderPath;
+        else if (!string.IsNullOrEmpty(rootFolder))
+        {
+            var viMd = Path.Combine(rootFolder, "final", "vi.md");
+            var tamMd = Path.Combine(rootFolder, "final", "tamngu.md");
+            if (File.Exists(viMd)) mdPath = viMd;
+            else if (File.Exists(tamMd)) mdPath = tamMd;
+        }
+
+        _localRequest = new AudioBookRequest
+        {
+            BookKey = _bookKey,
+            BookSlug = _bookKey,
+            BookTitle = displayTitle,
+            BookInitial = string.IsNullOrWhiteSpace(displayTitle) ? "?" : displayTitle[..1].ToUpperInvariant(),
+            CoverPath = coverPath ?? "",
+            BookFileOrFolderPath = !string.IsNullOrEmpty(rootFolder) ? rootFolder : bookFileOrFolderPath,
+            EpubPath = epubPath,
+            MdPath = mdPath,
+            TocTitles = _tocTitles
+        };
+
+        if (_localTracks.Count == 0)
         {
             NoAudioPanel.Visibility = Visibility.Visible;
             PlayerPanel.Visibility = Visibility.Collapsed;
@@ -58,46 +104,60 @@ public partial class BookAudioBar : UserControl
         NoAudioPanel.Visibility = Visibility.Collapsed;
         PlayerPanel.Visibility = Visibility.Visible;
 
-        _mediaPlayer = new MediaPlayer();
-        _mediaPlayer.MediaEnded += MediaPlayer_MediaEnded;
-        _mediaPlayer.MediaOpened += MediaPlayer_MediaOpened;
+        _service.PropertyChanged += Service_PropertyChanged;
+        _service.TrackChanged += Service_TrackChanged;
 
-        _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
-        _timer.Tick += Timer_Tick;
+        if (_service.IsSameBook(_bookKey))
+        {
+            // Mở cửa sổ đọc cùng cuốn sách đang nghe: điều khiển chung AudioPlayerService, không tạo MediaPlayer thứ 2
+            _service.UpdateBookMetadata(_localRequest);
+            if (autoPlay && !_service.IsPlaying)
+                _service.Play();
+        }
+        else if (!_service.HasActiveSession || !_service.IsPlaying || autoPlay)
+        {
+            // Chưa nghe gì, hoặc sách kia đang tạm dừng, hoặc user bấm yêu cầu phát ngay sách này -> nạp luôn vào dịch vụ chung
+            _service.LoadOrResumeBook(_localRequest, autoPlay);
+        }
 
-        VolumeSlider.Value = 0.8;
-        _mediaPlayer.Volume = 0.8;
-
-        var bookmark = AudioBookmarkService.LoadBookmark(_bookKey);
-        var (initialIndex, initialPos, initialSpeed) = ReaderAudioHelper.SelectInitialTrack(_tracks.Count, bookmark);
-        SelectSpeedItem(initialSpeed);
-
-        _pendingAutoPlay = autoPlay;
-        LoadTrack(initialIndex, seekSeconds: initialPos, autoPlayTrack: autoPlay);
+        RefreshUiState();
     }
 
     public void UpdateTocTitles(IReadOnlyList<string> tocTitles)
     {
         _tocTitles = tocTitles ?? Array.Empty<string>();
-        if (_currentTrackIndex >= 0 && _currentTrackIndex < _tracks.Count)
-            UpdateTrackLabels(_tracks[_currentTrackIndex]);
+        if (_localRequest != null)
+        {
+            _localRequest = new AudioBookRequest
+            {
+                BookKey = _localRequest.BookKey,
+                BookSlug = _localRequest.BookSlug,
+                BookTitle = _localRequest.BookTitle,
+                BookInitial = _localRequest.BookInitial,
+                CoverPath = _localRequest.CoverPath,
+                BookFileOrFolderPath = _localRequest.BookFileOrFolderPath,
+                EpubPath = _localRequest.EpubPath,
+                MdPath = _localRequest.MdPath,
+                TocTitles = _tocTitles
+            };
+        }
+
+        if (IsBoundToSharedBook)
+            _service.UpdateTocTitles(_tocTitles);
+        else
+            RefreshUiState();
     }
 
     public void SyncToChapter(string? chapterTitle, int? tocIndexHint = null)
     {
-        if (_tracks.Count == 0) return;
-
-        int matched = ReaderAudioHelper.MatchTrackIndex(chapterTitle, tocIndexHint, _tracks);
-        if (matched >= 0 && matched < _tracks.Count && matched != _currentTrackIndex)
-        {
-            bool keepPlaying = _isPlaying;
-            LoadTrack(matched, seekSeconds: 0, autoPlayTrack: keepPlaying);
-        }
+        if (_localTracks.Count == 0) return;
+        EnsureBoundToSharedBook(autoPlay: _service.IsPlaying || IsBoundToSharedBook);
+        _service.SyncToChapter(chapterTitle, tocIndexHint);
     }
 
     public bool HandleShortcutKey(Key key)
     {
-        if (_tracks.Count == 0) return false;
+        if (_localTracks.Count == 0) return false;
 
         switch (key)
         {
@@ -117,204 +177,188 @@ public partial class BookAudioBar : UserControl
 
     public void TogglePlayPause()
     {
-        if (_mediaPlayer == null || _timer == null || _tracks.Count == 0) return;
-
-        if (_isPlaying)
+        if (_localTracks.Count == 0) return;
+        if (!IsBoundToSharedBook)
         {
-            _mediaPlayer.Pause();
-            _timer.Stop();
-            _isPlaying = false;
-            IconPlayPause.Symbol = SymbolRegular.Play24;
-            SaveBookmarkNow();
+            EnsureBoundToSharedBook(autoPlay: true);
+            return;
         }
-        else
-        {
-            _mediaPlayer.SpeedRatio = _speedRatio;
-            _mediaPlayer.Play();
-            _timer.Start();
-            _isPlaying = true;
-            IconPlayPause.Symbol = SymbolRegular.Pause24;
-        }
+        _service.TogglePlayPause();
     }
 
     public void SkipSeconds(double delta)
     {
-        if (_mediaPlayer == null || _mediaPlayer.Source == null || !_mediaPlayer.NaturalDuration.HasTimeSpan) return;
-        var total = _mediaPlayer.NaturalDuration.TimeSpan.TotalSeconds;
-        var target = Math.Clamp(_mediaPlayer.Position.TotalSeconds + delta, 0, Math.Max(0, total - 0.3));
-        _mediaPlayer.Position = TimeSpan.FromSeconds(target);
-        AudioSlider.Value = target;
-        AudioTimeCurrent.Text = TimeSpan.FromSeconds(target).ToString(@"mm\:ss");
-        SaveBookmarkNow();
+        if (_localTracks.Count == 0 || !IsBoundToSharedBook) return;
+        _service.SkipSeconds(delta);
     }
 
+    /// <summary>
+    /// Đóng cửa sổ đọc CHỈ ngắt lắng nghe giao diện BookAudioBar — KHÔNG dừng AudioPlayerService để Mini-Player phát tiếp.
+    /// </summary>
     public void Dispose()
     {
-        SaveBookmarkNow();
-        DisposePlayerOnly();
+        UnsubscribeService();
     }
 
-    private void DisposePlayerOnly()
+    private void UnsubscribeService()
     {
-        try
+        _service.PropertyChanged -= Service_PropertyChanged;
+        _service.TrackChanged -= Service_TrackChanged;
+    }
+
+    private void EnsureBoundToSharedBook(bool autoPlay)
+    {
+        if (_localRequest == null || IsBoundToSharedBook) return;
+        _service.LoadOrResumeBook(_localRequest, autoPlay);
+        RefreshUiState();
+    }
+
+    private void Service_PropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (!Dispatcher.CheckAccess())
         {
-            if (_timer != null)
-            {
-                _timer.Stop();
-                _timer.Tick -= Timer_Tick;
-                _timer = null;
-            }
-            if (_mediaPlayer != null)
-            {
-                _mediaPlayer.MediaEnded -= MediaPlayer_MediaEnded;
-                _mediaPlayer.MediaOpened -= MediaPlayer_MediaOpened;
-                _mediaPlayer.Stop();
-                _mediaPlayer.Close();
-                _mediaPlayer = null;
-            }
+            Dispatcher.InvokeAsync(() => Service_PropertyChanged(sender, e));
+            return;
         }
-        catch { }
-        _isPlaying = false;
+
+        if (!IsBoundToSharedBook)
+        {
+            if (e.PropertyName is nameof(AudioPlayerService.HasActiveSession)
+                or nameof(AudioPlayerService.BookKey)
+                or nameof(AudioPlayerService.BookTitle)
+                or nameof(AudioPlayerService.IsPlaying))
+            {
+                RefreshUiState();
+            }
+            return;
+        }
+
+        switch (e.PropertyName)
+        {
+            case nameof(AudioPlayerService.IsPlaying):
+                IconPlayPause.Symbol = _service.IsPlaying ? SymbolRegular.Pause24 : SymbolRegular.Play24;
+                break;
+            case nameof(AudioPlayerService.DurationSeconds):
+                AudioSlider.Maximum = _service.DurationSeconds > 0 ? _service.DurationSeconds : 100;
+                break;
+            case nameof(AudioPlayerService.TotalTimeText):
+                AudioTimeTotal.Text = _service.TotalTimeText;
+                break;
+            case nameof(AudioPlayerService.PositionSeconds):
+                if (!_isDraggingSlider)
+                {
+                    _isSyncingUi = true;
+                    AudioSlider.Value = Math.Clamp(_service.PositionSeconds, 0, AudioSlider.Maximum);
+                    _isSyncingUi = false;
+                }
+                break;
+            case nameof(AudioPlayerService.CurrentTimeText):
+                if (!_isDraggingSlider)
+                    AudioTimeCurrent.Text = _service.CurrentTimeText;
+                break;
+            case nameof(AudioPlayerService.CurrentChapterName):
+                AudioChapterName.Text = _service.CurrentChapterName;
+                break;
+            case nameof(AudioPlayerService.TrackCounterText):
+                AudioTrackCounter.Text = _service.TrackCounterText;
+                break;
+            case nameof(AudioPlayerService.SpeedRatio):
+                SelectSpeedItem(_service.SpeedRatio);
+                break;
+            case nameof(AudioPlayerService.Volume):
+                _isSyncingUi = true;
+                VolumeSlider.Value = _service.Volume;
+                _isSyncingUi = false;
+                break;
+            case nameof(AudioPlayerService.HasActiveSession):
+            case nameof(AudioPlayerService.BookKey):
+                RefreshUiState();
+                break;
+        }
     }
 
-    private void LoadTrack(int index, double seekSeconds = 0, bool autoPlayTrack = false)
+    private void Service_TrackChanged(object? sender, AudioTrackInfo track)
     {
-        if (index < 0 || index >= _tracks.Count || _mediaPlayer == null) return;
+        if (!IsBoundToSharedBook) return;
+        TrackChanged?.Invoke(this, track);
+    }
 
-        _currentTrackIndex = index;
-        _pendingSeekSeconds = seekSeconds;
-        _pendingAutoPlay = autoPlayTrack;
+    private void RefreshUiState()
+    {
+        if (_localTracks.Count == 0) return;
 
-        try
+        if (IsBoundToSharedBook)
         {
-            var track = _tracks[index];
+            OtherBookBanner.Visibility = Visibility.Collapsed;
+            AudioChapterName.Text = _service.CurrentChapterName;
+            AudioTrackCounter.Text = _service.TrackCounterText;
             AudioSlider.Minimum = 0;
-            AudioSlider.Maximum = 100;
-            AudioSlider.Value = Math.Max(0, seekSeconds);
-            AudioTimeTotal.Text = "--:--";
-            AudioTimeCurrent.Text = TimeSpan.FromSeconds(Math.Max(0, seekSeconds)).ToString(@"mm\:ss");
-            _mediaPlayer.Open(new Uri(track.FilePath));
-            _mediaPlayer.SpeedRatio = _speedRatio;
-            UpdateTrackLabels(track);
-
-            if (!autoPlayTrack)
-            {
-                _timer?.Stop();
-                _isPlaying = false;
-                IconPlayPause.Symbol = SymbolRegular.Play24;
-            }
-            SaveBookmarkNow();
-        }
-        catch { }
-    }
-
-    private void UpdateTrackLabels(AudioTrackInfo track)
-    {
-        string display = track.SidecarTitle;
-        if (string.IsNullOrWhiteSpace(display) && _tocTitles.Count > 0)
-        {
-            int tocIdx = ReaderAudioHelper.MatchTocIndexForTrack(track, _tocTitles);
-            if (tocIdx >= 0 && tocIdx < _tocTitles.Count)
-                display = _tocTitles[tocIdx];
-        }
-        if (string.IsNullOrWhiteSpace(display))
-        {
-            display = track.ChapterNumber.HasValue
-                ? $"Chương {track.ChapterNumber.Value}"
-                : Path.GetFileNameWithoutExtension(track.FilePath);
-        }
-
-        AudioChapterName.Text = display;
-        AudioTrackCounter.Text = $"Phần {track.Index + 1}/{_tracks.Count} ({Path.GetFileName(track.FilePath)})";
-    }
-
-    private void MediaPlayer_MediaOpened(object? sender, EventArgs e)
-    {
-        if (_mediaPlayer == null) return;
-        _mediaPlayer.SpeedRatio = _speedRatio;
-
-        if (_mediaPlayer.NaturalDuration.HasTimeSpan)
-        {
-            var total = _mediaPlayer.NaturalDuration.TimeSpan.TotalSeconds;
-            AudioSlider.Maximum = total;
-            AudioTimeTotal.Text = _mediaPlayer.NaturalDuration.TimeSpan.ToString(@"mm\:ss");
-
-            if (_pendingSeekSeconds > 0 && _pendingSeekSeconds < total - 1)
-            {
-                _mediaPlayer.Position = TimeSpan.FromSeconds(_pendingSeekSeconds);
-                AudioSlider.Value = _pendingSeekSeconds;
-                AudioTimeCurrent.Text = TimeSpan.FromSeconds(_pendingSeekSeconds).ToString(@"mm\:ss");
-            }
-            _pendingSeekSeconds = 0;
-        }
-
-        if (_pendingAutoPlay)
-        {
-            _pendingAutoPlay = false;
-            _mediaPlayer.Play();
-            _timer?.Start();
-            _isPlaying = true;
-            IconPlayPause.Symbol = SymbolRegular.Pause24;
-        }
-    }
-
-    private void MediaPlayer_MediaEnded(object? sender, EventArgs e)
-    {
-        if (_currentTrackIndex < _tracks.Count - 1)
-        {
-            int nextIdx = _currentTrackIndex + 1;
-            LoadTrack(nextIdx, seekSeconds: 0, autoPlayTrack: true);
-            TrackChanged?.Invoke(this, _tracks[nextIdx]);
+            AudioSlider.Maximum = _service.DurationSeconds > 0 ? _service.DurationSeconds : 100;
+            _isSyncingUi = true;
+            AudioSlider.Value = Math.Clamp(_service.PositionSeconds, 0, AudioSlider.Maximum);
+            VolumeSlider.Value = _service.Volume;
+            _isSyncingUi = false;
+            AudioTimeCurrent.Text = _service.CurrentTimeText;
+            AudioTimeTotal.Text = _service.TotalTimeText;
+            IconPlayPause.Symbol = _service.IsPlaying ? SymbolRegular.Pause24 : SymbolRegular.Play24;
+            SelectSpeedItem(_service.SpeedRatio);
         }
         else
         {
-            _mediaPlayer?.Stop();
-            _timer?.Stop();
-            _isPlaying = false;
-            IconPlayPause.Symbol = SymbolRegular.Play24;
-            SaveBookmarkNow();
-        }
-    }
+            // Đang phát một cuốn khác trong Mini-Player
+            if (_service.HasActiveSession)
+            {
+                OtherBookBanner.Visibility = Visibility.Visible;
+                TxtOtherBookNotice.Text = $"🔊 Mini-Player đang phát: \"{_service.BookTitle}\"";
+            }
+            else
+            {
+                OtherBookBanner.Visibility = Visibility.Collapsed;
+            }
 
-    private void Timer_Tick(object? sender, EventArgs e)
-    {
-        if (!_isDraggingSlider && _mediaPlayer != null && _mediaPlayer.Source != null && _mediaPlayer.NaturalDuration.HasTimeSpan)
-        {
-            var pos = _mediaPlayer.Position.TotalSeconds;
+            var bm = AudioBookmarkService.LoadBookmark(_bookKey);
+            var (idx, pos, spd) = ReaderAudioHelper.SelectInitialTrack(_localTracks.Count, bm);
+            var previewTrack = _localTracks[idx];
+            AudioChapterName.Text = ReaderAudioHelper.ResolveTrackDisplayTitle(previewTrack, _tocTitles);
+            AudioTrackCounter.Text = ReaderAudioHelper.FormatTrackCounter(previewTrack, _localTracks.Count);
+            AudioSlider.Minimum = 0;
+            AudioSlider.Maximum = 100;
+            _isSyncingUi = true;
             AudioSlider.Value = pos;
-            AudioTimeCurrent.Text = _mediaPlayer.Position.ToString(@"mm\:ss");
-
-            if ((DateTime.UtcNow - _lastBookmarkSaveUtc).TotalSeconds >= 2.0)
-                SaveBookmarkNow();
+            VolumeSlider.Value = _service.Volume;
+            _isSyncingUi = false;
+            AudioTimeCurrent.Text = ReaderAudioHelper.FormatDuration(pos);
+            AudioTimeTotal.Text = "--:--";
+            IconPlayPause.Symbol = SymbolRegular.Play24;
+            SelectSpeedItem(spd);
         }
-    }
-
-    private void SaveBookmarkNow()
-    {
-        if (string.IsNullOrWhiteSpace(_bookKey) || _tracks.Count == 0 || _currentTrackIndex < 0) return;
-        _lastBookmarkSaveUtc = DateTime.UtcNow;
-        double pos = _mediaPlayer != null && _mediaPlayer.Source != null ? _mediaPlayer.Position.TotalSeconds : AudioSlider.Value;
-        AudioBookmarkService.SaveBookmark(_bookKey, new AudioPlaybackBookmark
-        {
-            TrackIndex = _currentTrackIndex,
-            PositionSeconds = pos,
-            SpeedRatio = _speedRatio
-        });
     }
 
     private void SelectSpeedItem(double speed)
     {
-        _speedRatio = speed;
         if (CmbSpeed == null) return;
-        foreach (ComboBoxItem item in CmbSpeed.Items)
+        _isSyncingUi = true;
+        try
         {
-            if (double.TryParse(item.Tag?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double v)
-                && Math.Abs(v - speed) < 0.05)
+            foreach (ComboBoxItem item in CmbSpeed.Items)
             {
-                CmbSpeed.SelectedItem = item;
-                break;
+                if (double.TryParse(item.Tag?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double v)
+                    && Math.Abs(v - speed) < 0.05)
+                {
+                    CmbSpeed.SelectedItem = item;
+                    break;
+                }
             }
         }
+        finally
+        {
+            _isSyncingUi = false;
+        }
+    }
+
+    private void BtnSwitchToThisBook_Click(object sender, RoutedEventArgs e)
+    {
+        EnsureBoundToSharedBook(autoPlay: true);
     }
 
     private void BtnPlayPause_Click(object sender, RoutedEventArgs e) => TogglePlayPause();
@@ -323,57 +367,54 @@ public partial class BookAudioBar : UserControl
 
     private void BtnPrev_Click(object sender, RoutedEventArgs e)
     {
-        if (_currentTrackIndex > 0)
-        {
-            int idx = _currentTrackIndex - 1;
-            LoadTrack(idx, seekSeconds: 0, autoPlayTrack: _isPlaying);
-            TrackChanged?.Invoke(this, _tracks[idx]);
-        }
+        if (!IsBoundToSharedBook) EnsureBoundToSharedBook(autoPlay: false);
+        _service.PreviousTrack();
     }
 
     private void BtnNext_Click(object sender, RoutedEventArgs e)
     {
-        if (_currentTrackIndex < _tracks.Count - 1)
-        {
-            int idx = _currentTrackIndex + 1;
-            LoadTrack(idx, seekSeconds: 0, autoPlayTrack: _isPlaying);
-            TrackChanged?.Invoke(this, _tracks[idx]);
-        }
+        if (!IsBoundToSharedBook) EnsureBoundToSharedBook(autoPlay: false);
+        _service.NextTrack();
     }
 
-    private void AudioSlider_DragStarted(object sender, DragStartedEventArgs e) => _isDraggingSlider = true;
+    private void AudioSlider_DragStarted(object sender, DragStartedEventArgs e)
+    {
+        _isDraggingSlider = true;
+        if (IsBoundToSharedBook)
+            _service.SetDraggingSlider(true);
+    }
 
     private void AudioSlider_DragCompleted(object sender, DragCompletedEventArgs e)
     {
         _isDraggingSlider = false;
-        if (_mediaPlayer != null && _mediaPlayer.Source != null)
+        if (IsBoundToSharedBook)
         {
-            _mediaPlayer.Position = TimeSpan.FromSeconds(AudioSlider.Value);
-            SaveBookmarkNow();
+            _service.SetDraggingSlider(false);
+            _service.SeekTo(AudioSlider.Value);
         }
     }
 
     private void AudioSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (_isDraggingSlider && _mediaPlayer != null)
-            AudioTimeCurrent.Text = TimeSpan.FromSeconds(AudioSlider.Value).ToString(@"mm\:ss");
+        if (_isSyncingUi) return;
+        if (_isDraggingSlider)
+            AudioTimeCurrent.Text = ReaderAudioHelper.FormatDuration(AudioSlider.Value);
     }
 
     private void VolumeSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (_mediaPlayer != null)
-            _mediaPlayer.Volume = VolumeSlider.Value;
+        if (_isSyncingUi || VolumeSlider == null) return;
+        _service.SetVolume(VolumeSlider.Value);
     }
 
     private void CmbSpeed_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        if (_isSyncingUi) return;
         if (CmbSpeed?.SelectedItem is ComboBoxItem item
             && double.TryParse(item.Tag?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double speed))
         {
-            _speedRatio = speed;
-            if (_mediaPlayer != null)
-                _mediaPlayer.SpeedRatio = speed;
-            SaveBookmarkNow();
+            if (IsBoundToSharedBook)
+                _service.SetSpeedRatio(speed);
         }
     }
 

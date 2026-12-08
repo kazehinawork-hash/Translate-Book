@@ -27,12 +27,27 @@
             </DockPanel>
 
             <!-- Trường hợp 2: Đã có MP3 -->
-            <Grid x:Name="PlayerPanel" Visibility="Collapsed">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="195"/>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
+            <StackPanel x:Name="PlayerPanel" Visibility="Collapsed">
+                <!-- Banner thông báo khi Mini-Player đang phát sách khác -->
+                <Border x:Name="OtherBookBanner" Visibility="Collapsed"
+                        Margin="0,0,0,6" Padding="10,4" CornerRadius="8"
+                        Background="#1A00F0FF" BorderBrush="#5500F0FF" BorderThickness="1">
+                    <DockPanel LastChildFill="False">
+                        <TextBlock x:Name="TxtOtherBookNotice" DockPanel.Dock="Left"
+                                   FontSize="11.5" FontWeight="SemiBold" Foreground="#00F0FF"
+                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                        <Button x:Name="BtnSwitchToThisBook" DockPanel.Dock="Right"
+                                Content="Chuyển sang nghe sách này" Height="24" Padding="10,0" FontSize="11"
+                                Style="{StaticResource GlassPlainButton}" Click="BtnSwitchToThisBook_Click"/>
+                    </DockPanel>
+                </Border>
+
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="195"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
 
                 <!-- Thông tin chương đang phát -->
                 <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,10,0">
@@ -101,7 +116,8 @@
                             VerticalAlignment="Center" ValueChanged="VolumeSlider_ValueChanged"
                             ToolTip="Âm lượng"/>
                 </StackPanel>
-            </Grid>
+                </Grid>
+            </StackPanel>
         </Grid>
     </Border>
 </UserControl>
