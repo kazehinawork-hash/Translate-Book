@@ -803,3 +803,204 @@
 
 ### Git
 - Chưa commit — chờ người dùng duyệt.
+
+
+## 2026-12-08 — Sửa lỗi và nâng cấp giao diện desktop WPF khớp pipeline mới
+
+### Đã làm
+- **Nhóm A (Lỗi cao)**:
+  - **A1**: Tách logic phân tích stdout `audiobook_long.py` ra `desktop/Services/AudioLogParser.cs` (dùng `TrimStart()` + `[GeneratedRegex]`, bắt đủ `📑 Chapter XX:`, `[X/Y]`, `[batch X/Y]`, `🔎 [ASR] chunk X/Y`, `RTF: ...`, `Chapters: X/Y`, `Found N chapters` và định dạng cũ). Tạo project test xUnit `desktop.Tests/TranslateBook.Tests.csproj` (10 test cases trong `AudioLogParserTests.cs`).
+  - **A2**: Tạo `desktop/Services/BookProgressScanner.cs` cache theo từng file `(LastWriteTimeUtc, Length, IsTranslated)` thay cho `Directory.GetLastWriteTimeUtc` (vốn không đổi trên NTFS khi ghi đè file skeleton tại chỗ). Thêm test `BookProgressScannerTests.cs` xác nhận đếm tăng khi ghi đè 1 file và `0` lần parse lại khi không đổi.
+  - **A3**: Loại bỏ 100% `async void` trong `desktop/` (`LoadBooksAsync` + `LoadBooksSafe`, `RefreshBookProgressAsync` có guard chống chồng chéo, `EpubPreviewWindow`, `MdPreviewWindow` chuyển toàn bộ sang `async Task` bọc `try/catch`). Nâng cấp `desktop/App.xaml.cs`: bắt `DispatcherUnhandledException` (ghi version + timestamp, rate-limit tối đa 1 lần/5s, chống re-entrant, hỏi mở `crash.log`) và `TaskScheduler.UnobservedTaskException`.
+  - **A4 & A5**: Thống nhất `BatchSize = 32` (`MainViewModel`, `PythonPipelineService`, `AudioPage.xaml`, `ResetAudioConfig`); thêm cấu hình `--asr-check`, `--asr-cer-max`, `--asr-retries`, `--ref-denoise`, tự phát hiện `--model-dir` qua `audiobook_long.py --help` (hiện đang ẩn + ghi chú chưa hỗ trợ), `--out-dir` trong `Expander` Nâng cao; lưu/đọc `AudioSettings` trong `Models/ApiConfig.cs` + `ConfigService`. Thay chuỗi cứng `"van_tinh"` bằng đọc động từ `core/voices/active.json`, sidecar `chXX.chunks.json` và `working/progress_audio/<slug>.json`; cập nhật khi bấm `Đặt chính`.
+- **Nhóm B (Lỗi trung bình)**:
+  - **B1**: Chuyển log stdout/stderr từ `Dispatcher.Invoke` từng dòng sang `ConcurrentQueue` + `DispatcherTimer` 100ms + `LogBatchAdded` + `RichTextBox.BeginChange/EndChange`. Benchmark 20.000 dòng (`ServiceAndQaTests.Benchmark_Log20000Lines`): `17.297,8 ms` → `3,2 ms` enqueue + `3.543,2 ms` flush UI.
+  - **B2**: Thêm helper `LogSwallowed`, xử lý toàn bộ 41 chỗ `catch { }` rỗng trong `MainViewModel.cs` (0 chỗ còn im lặng hoàn toàn).
+  - **B3 & B4**: Chuyển `PythonPipelineService` sang `ProcessStartInfo.ArgumentList` (đánh dấu `[Obsolete]` cho overload `string args`), thêm `SemaphoreSlim` chống chạy đồng thời và `SafeKillAndWait` (`Kill(true)` + xử lý `ObjectDisposedException`/`InvalidOperationException`).
+  - **B5**: `ConfigService` thêm ghi nguyên tử (file tạm + `File.Move`), hỗ trợ đọc/mã hóa DPAPI (`dpapi:`) tương thích ngược plaintext. Phát hiện `scripts/audiobook/suggest_music.py` đọc trực tiếp `ApiKey` plaintext từ `~/.translate_book/config.json` nên giữ ghi plaintext mặc định (chờ quyết định người dùng để tránh gãy `--music-auto`). `ApiTranslationService` xóa `?key=` khỏi URL Gemini (dùng header `x-goog-api-key`) và che key trong thông báo lỗi (`SanitizeSecret`).
+  - **B6 & B7**: `ProjectHelper.FindProjectRoot()` tìm `AGENTS.md` + `scripts/` và hỗ trợ `TRANSLATE_BOOK_ROOT`; đổi tên nút dịch bù/tạo bù (`Dịch bù chunk thiếu`, `Tạo bù chương thiếu`).
+- **Nhóm C (Nâng cấp mới)**:
+  - **C1**: Tạo `Views/QualityPage.xaml(.cs)`, `Services/QaReportService.cs`, `ViewModels/MainViewModel.Quality.cs`, đăng ký tab `Chất lượng` trong `MainWindow.xaml`. Đọc dữ liệu thực tế `working/qa_audio/` (11 sách) + `working/qa/duplicate_passages.md`, phát MP3 tại mốc giây tệ nhất, tạo lại chương (`--chapter N --force`), chạy `--scan --gpu`, `--confirm-only --gpu`, `find_duplicate_passages.py`.
+  - **C2**: Tạo `Services/BookWarningService.cs` (cache theo mtime) và gắn chip cảnh báo trên thẻ `BooksPage` / `AudioPage` (`Văn bản mới hơn audio`, `Có đoạn lặp`, `Metadata lệch` + nút Sửa dùng `--fix-metadata` xác nhận 2 bước).
+  - **C3**: Cải thiện Console: lọc mức log (`Tất cả`/`Info`/`Cảnh báo`/`Lỗi`), nút `Chép lỗi`, nút `Lưu log` (giữ 20 file tại `%LOCALAPPDATA%\TranslateBook\logs\`), tạm dừng tự cuộn khi cuộn lên + nút `Xuống cuối`.
+- **Kiểm tra & tài liệu (Nhóm D)**:
+  - `dotnet build` Debug & Release: **0 Warning, 0 Error**.
+  - `dotnet test desktop.Tests/TranslateBook.Tests.csproj`: **19 passed, 0 failed**.
+  - Python tests: `pytest tests --ignore=tests/audiobook` (**110 passed**), `pytest tests/audiobook` (**61 passed**).
+  - Thử chạy `TranslateBook.exe`: tiến trình chạy ổn định (`MainWindowHandle` hợp lệ, `crash.log` không tăng byte); không chụp được ảnh màn hình do `CopyFromScreen` lỗi handle GDI trong session nền.
+  - Cập nhật `AGENTS.md`, `docs/STATE.md`, `docs/session_log.md`.
+
+### File đổi
+- `AGENTS.md`
+- `docs/STATE.md`
+- `docs/session_log.md`
+- `desktop/App.xaml` & `desktop/App.xaml.cs`
+- `desktop/Converters/BoolToEmojiConverter.cs`
+- `desktop/Models/ApiConfig.cs` & `desktop/Models/BookStatus.cs`
+- `desktop/Services/ApiTranslationService.cs`, `ConfigService.cs`, `ProjectHelper.cs`, `PythonPipelineService.cs`
+- `desktop/Services/AudioLogParser.cs`, `BookProgressScanner.cs`, `BookWarningService.cs`, `QaReportService.cs` (mới)
+- `desktop/ViewModels/MainViewModel.cs` & `desktop/ViewModels/MainViewModel.Quality.cs` (mới)
+- `desktop/Views/AudioPage.xaml(.cs)`, `BooksPage.xaml(.cs)`, `MainWindow.xaml(.cs)`, `EpubPreviewWindow.xaml.cs`, `MdPreviewWindow.xaml.cs`
+- `desktop/Views/QualityPage.xaml(.cs)` (mới)
+- `desktop.Tests/` (mới: `.gitignore`, `TranslateBook.Tests.csproj`, `AudioLogParserTests.cs`, `BookProgressScannerTests.cs`, `ServiceAndQaTests.cs`)
+
+### Còn dở
+- Chờ người dùng quyết định: (1) có muốn tách tiếp `MainViewModel.cs` thành các partial class (`.Books.cs`, `.Audio.cs`, `.Api.cs`) hay giữ nguyên cấu trúc hiện tại; (2) phương án mã hoá DPAPI cho `ApiKey` trong `config.json` vs `scripts/audiobook/suggest_music.py`; (3) duyệt commit message theo chủ đề (không tự commit/push).
+
+### Git
+- Chưa commit — chờ người dùng duyệt.
+
+
+## 2026-12-08 (lần 2) — Sửa 10 lỗi giao diện WPF & kiểm chứng trực quan 1400x900 / 1000x650
+
+### Đã làm
+- **Nhóm A (Nặng — bố cục & responsive)**:
+  - **A1 (Cửa sổ 1000px & Console)**: Đặt `MinWidth="960" MinHeight="600"` trên `MainWindow.xaml`, `MinWidth="540"` cho cột nội dung, `OpenPaneLength="195"`. Bổ sung `ApplyResponsiveLogPanel` trong `MainWindow.xaml.cs` tự thu gọn Console về `36px` khi `ActualWidth < 1160` (tôn trọng lựa chọn tự mở của người dùng và tự khôi phục khi kéo rộng lại `>= 1160`).
+  - **A2 (`QualityPage.xaml` & `MainViewModel.Quality.cs`)**: Đổi header `DockPanel` → `Grid` để `"Kiểm lặp toàn kho"` không đè lên phụ đề; dùng `GridSplitter` + tỷ lệ `0.9*`/`1.3*` cho 2 `DataGrid` + thanh cuộn ngang; tạo `QaStatusMapper.ToVietnamese` + `QaChapterReport.StatusDisplay` ánh xạ `ok`/`text_mismatch`/`text_changed`/`alignment_collapse`/... sang tiếng Việt; thêm `EllipsisCellStyle` (`TextTrimming="CharacterEllipsis"` + `ToolTip`); thay `HeaderStyle` (từng làm 4 cột bị nền trắng) bằng `<DataGridTextColumn.Header><TextBlock .../></DataGridTextColumn.Header>`; rút gọn `DuplicateSummaryText` thành 1 dòng + `Expander` `"Xem chi tiết khối lặp"` cho `DuplicateDetailsText`.
+  - **A3 (`AudioPage.xaml`)**: Nới rộng 6 `NumberBox` (`125–145px`) + gán `MaxDecimalPlaces` (`1` cho Temperature, `2` cho MusicVolume & AsrCerMax, `0` cho TopK/BatchSize/AsrRetries); đổi header sang `Grid` + `WrapPanel` chống cắt chữ ở `1000px`.
+- **Nhóm B (Vừa — lọc dữ liệu & thẻ sách)**:
+  - **B4 (`UiFormatters.cs` & `MainViewModel.cs`)**: Thêm `BookDisplayHelper.IsInputTabCategory` chỉ nhận `"chua-lam"`, lọc đúng `InputBooks` (`0` sách thay vì lẫn `da-audio`/`da-dich`), chuẩn hoá `TranslatedBooksCount`/`AudioBooksCount`, thêm guard `_loadBooksSemaphore` + `IsLoadingBooks`/`HasLoadedBooksOnce` chống nạp trùng trong `BooksPage.Page_Loaded`.
+  - **B5 (`BooksPage.xaml`)**: Chuyển hàng chip thống kê sang `WrapPanel`; sửa ngược `DataTrigger` `CoverPath` để hiện avatar chữ cái đầu khi thiếu bìa; thống nhất card Output `Width="254" Height="304"` dùng `Grid` 3 hàng (hiển thị 3 cột ở `1400px`, 2 cột ở `1000px`, thanh progress và nút bấm thẳng hàng).
+  - **B6 (`UiFormatters.cs` & `BookStatus.cs`)**: Dùng `BookDisplayHelper.FormatChunksDisplay`/`FormatEpubDisplay`/`FormatAudioDisplay` hiển thị `"—"` thay `"0"`/`"✗"` khi sách đã hoàn thành dọn chunk hoặc không có EPUB/Audio; dùng `_progressScanner.CountTranslatedChunks` trong `GetBookStatus`.
+  - **B7 (`QualityPage.xaml`)**: Xác nhận trên đĩa `Rung Na-uy` có 11 `ch*.json` trên 26 `ch*.mp3` (`11/26` chính xác); đổi tiêu đề cột thành `"Đã quét / MP3"` kèm tooltip giải thích.
+- **Nhóm C (Nhẹ — Console, ô nhập, API, Preview)**:
+  - **C8 (`MainWindow.xaml(.cs)`)**: Rút gọn tiêu đề `"Realtime Console"` → `"Console"`; gọi `FlushPendingLogs()` + `ReplayLogHistory()` **trước** `LogBatchAdded += ...` để hết lặp dòng khởi động; bỏ `timeRun` trong `AppendLogEntryToDocument` để hết double timestamp.
+  - **C9 (`AudioPage.xaml`)**: Đổi `VoicePreviewText` `Height="28"` → `MinHeight="36" Padding="10,6"` hết cắt chân chữ tiếng Việt.
+  - **C10 (`ApiPage.xaml(.cs)`)**: Gỡ `ApiKeyPlainBox` và nút mắt kính custom (trùng `RevealButtonEnabled="True"` sẵn có trên `PasswordBox`); bỏ cụm `"đang được mã hóa bảo mật"` khỏi `KeyStatusText`. Ngoài ra đổi toolbar `EpubPreviewWindow.xaml` & `MdPreviewWindow.xaml` sang `WrapPanel`.
+- **Kiểm chứng**:
+  - `dotnet build desktop/TranslateBook.csproj -c Release`: **0 Error, 0 Warning**.
+  - `dotnet test desktop.Tests/TranslateBook.Tests.csproj`: **42 passed, 0 failed** (gồm thêm unit test cho `QaStatusMapper`, `IsInputTabCategory`, `FormatChunksDisplay`/`EpubDisplay`/`AudioDisplay`).
+  - Khởi chạy `TranslateBook.exe` thật (xác minh log khởi động 1 timestamp, không trùng dòng, `0 input, 13 output`) và dùng WPF `RenderTargetBitmap` chụp trực quan 11 ảnh ở `1400x900` & `1000x650`, phát hiện & sửa nốt lỗi nền trắng 4 header cột `QualityPage` + căn chỉnh `Width="254"` 3 cột tab Output rồi dọn sạch `working/tmp/ui_verify/`.
+
+### File đổi
+- `desktop/App.xaml`
+- `desktop/Converters/BoolToEmojiConverter.cs`
+- `desktop/Models/BookStatus.cs`
+- `desktop/Services/QaReportService.cs`
+- `desktop/Services/UiFormatters.cs` (mới)
+- `desktop/ViewModels/MainViewModel.cs` & `desktop/ViewModels/MainViewModel.Quality.cs`
+- `desktop/Views/ApiPage.xaml` & `desktop/Views/ApiPage.xaml.cs`
+- `desktop/Views/AudioPage.xaml`
+- `desktop/Views/BooksPage.xaml` & `desktop/Views/BooksPage.xaml.cs`
+- `desktop/Views/EpubPreviewWindow.xaml` & `desktop/Views/MdPreviewWindow.xaml`
+- `desktop/Views/MainWindow.xaml` & `desktop/Views/MainWindow.xaml.cs`
+- `desktop/Views/QualityPage.xaml`
+- `desktop.Tests/ServiceAndQaTests.cs`
+- `docs/STATE.md` & `docs/session_log.md`
+
+### Còn dở
+- Chờ người dùng quyết định: tách `MainViewModel.cs` thành partial class, phương án mã hoá DPAPI cho `ApiKey` trong `config.json` vs `scripts/audiobook/suggest_music.py`, và duyệt commit message.
+
+### Git
+- Chưa commit — chờ người dùng duyệt.
+
+
+## 2026-12-08 (lần 3) — Hoàn thiện các điểm giao diện còn sót, Preview Windows & thanh cuộn
+
+### Đã làm
+- **1. Thẻ Output nhiều chip (`desktop/Views/BooksPage.xaml`)**:
+  - Sửa vùng chip cảnh báo (`Grid.Row="1"`) có `MinHeight="72" Margin="0,6,0,8"` và nâng thẻ lên `Height="350"` để thẻ 0, 1, 2 và cả 3 chip (`Văn bản mới hơn audio`, `Có đoạn lặp`, `Metadata lệch / Sửa`) đều thoáng, không dính hay che thanh tiến độ.
+  - Sửa nút Refresh đang dùng `<ui:Button Icon="..." Style="{StaticResource GlassIconButton}"/>` (bị tàng hình icon) sang `<Button Style="{StaticResource GlassIconButton}"><ui:SymbolIcon .../></Button>`.
+- **2. Trang Chất lượng & Thanh cuộn (`desktop/Views/QualityPage.xaml`, `desktop/Themes/LiquidGlass.xaml`)**:
+  - Nâng cấp `GlassThinScrollBar` & `GlassScrollBarThumbVertical/Horizontal`: tăng kích thước từ `7px` lên `10px`, bổ sung rãnh track `#14FFFFFF`, màu thumb `#6694A3B8` viền `#88CBD5E1` (hover `#8800F0FF`) dễ nhận biết và kéo hơn.
+  - Rút hợp lý bề rộng cột 2 bảng `QualityPage`: ở `1000x650` bảng chương (`Grid[1]`) hiển thị trọn 9/9 cột (kể cả `Nặng/Nhẹ`, `Nghe mốc`, `Tạo lại`) với `ScrollableWidth = 0.0`; bảng sách trên hiển thị đủ 9 cột. Sửa nút Refresh hiện icon.
+- **3. Trang Audiobook & Console ở cửa sổ hẹp (`desktop/Views/AudioPage.xaml`, `desktop/Views/MainWindow.xaml.cs`)**:
+  - Chuyển header `AudioPage` sang `WrapPanel` để tiêu đề `"Cấu hình Audiobook (VieNeu-TTS Turbo)"` không bị cắt `"…"` ở `1000x650`.
+  - Đổi `Height="28"` trên `ChapterInput`, `VoiceName`, `VoiceDescription` sang `MinHeight="34" Padding="10,5" VerticalContentAlignment="Center"` tránh cắt chân chữ tiếng Việt.
+  - Trong `MainWindow.xaml.cs`: khi cửa sổ hẹp `< 1160px` và người dùng bấm `<` mở lại Console, giới hạn bề rộng ở `260px` (đã xác nhận chu trình mở/đóng `36 → 260 → 36`).
+- **4. Cửa sổ Preview (`desktop/Views/EpubPreviewWindow.xaml`, `desktop/Views/MdPreviewWindow.xaml`)**:
+  - Phát hiện và sửa toàn bộ nút icon trên toolbar và `FindBar` đang dùng `<ui:Button Icon="..." Style="{StaticResource GlassIconButton}"/>` khiến icon bị ẩn hoàn toàn; chuyển sang `<Button><ui:SymbolIcon .../></Button>` nên các icon Mục lục, Làm mới theme, Tìm kiếm, Pinyin, Tìm trước/sau/đóng đã hiển thị đầy đủ.
+  - Tăng `CmbLineHeight` lên `Width="108"` hết cắt `"Vừa (1.8x)"`; nâng `TxtFindQuery` lên `MinHeight="34"`.
+- **Kiểm chứng**:
+  - `dotnet build desktop/TranslateBook.csproj -c Release`: **0 Error, 0 Warning**.
+  - `dotnet test desktop.Tests/TranslateBook.Tests.csproj`: **42 passed, 0 failed**.
+  - Chụp & xem trực quan bằng WPF `RenderTargetBitmap` (do session nền không có interactive desktop handle cho `PrintWindow`) đầy đủ: `BooksPage` Output (0/1/2/3 chip), `QualityPage` (`1400x900` & `1000x650`), `AudioPage` top + vùng thẻ sách phía dưới, Console mở/đóng tại `1000x650`, `MdPreviewWindow` & `EpubPreviewWindow` (`1100x720` & `880x600`), rồi xoá thư mục tạm `working/tmp/ui_verify2/`.
+
+### File đổi
+- `desktop/Themes/LiquidGlass.xaml`
+- `desktop/Views/AudioPage.xaml`
+- `desktop/Views/BooksPage.xaml`
+- `desktop/Views/EpubPreviewWindow.xaml`
+- `desktop/Views/MainWindow.xaml.cs`
+- `desktop/Views/MdPreviewWindow.xaml`
+- `desktop/Views/QualityPage.xaml`
+- `docs/STATE.md` & `docs/session_log.md`
+
+### Còn dở
+- Chờ người dùng quyết định hướng tách `MainViewModel.cs`, phương án DPAPI cho `ApiKey` trong `config.json`, và duyệt commit message.
+
+### Git
+- Chưa commit — chờ người dùng duyệt.
+
+
+## 2026-12-08 (lần 4) — Cải thiện giao diện người mới: Audiobook Cơ bản/Nâng cao, Giọng khuyên dùng & Trình nghe audio
+
+### Đã làm
+- **Phần I — Trang Audiobook Cơ bản / Nâng cao & Giọng khuyên dùng**:
+  - Tạo `desktop/Services/VoiceRecommender.cs`: đọc toàn bộ `core/voices/*.json` (sửa luôn bug `GetVoiceListAsync` cũ vốn tìm thư mục con nên bỏ sót `van_tinh_v2.json`), chấm điểm thuần chọn giọng khuyên dùng (ưu tiên `recommended=true` → `clean=true`/tách nền → `auto_best_score`/`spk_sim`/`test_cer` → xếp cuối nếu thiếu metadata), trả về `van_tinh_v2` kèm lý do tiếng Việt ngắn gọn mà không tự sửa `core/voices/active.json`.
+  - Thêm `AudioQualityPresetHelper` (3 preset `standard`/`fast`/`high` + tự nhận diện `custom` để giữ nguyên chỉnh tay ở Nâng cao) và `PythonPipelineService.DetectGpuAsync()` (`nvidia-smi` timeout 2s).
+  - Mở rộng `AudioSettings` (`Models/ApiConfig.cs`) thêm `IsAdvancedMode` (mặc định `false`) & `QualityPreset` tương thích ngược JSON cũ.
+  - Tạo `desktop/ViewModels/MainViewModel.AudioUx.cs` và thiết kế lại `desktop/Views/AudioPage.xaml`: công tắc Segmented `Cơ bản | Nâng cao`; chế độ Cơ bản hiện giọng khuyên dùng + badge `⭐ Khuyên dùng` + `Nghe thử` + `Chọn giọng khác`, 3 nút chọn chất lượng dễ hiểu, trạng thái GPU tự động, ô chương & nút `Tạo audio` / `🎧 Nghe` thân thiện; chế độ Nâng cao gom thành 4 `Expander` giữ 100% các điều khiển & tham số CLI cũ.
+- **Phần II — Nghe audio ở phần đọc sách & thẻ sách**:
+  - Tạo `desktop/Services/ReaderAudioHelper.cs`: giải quyết thư mục gốc từ `.epub`/`.md`, tải danh sách `audiobook/*.mp3` kèm đọc `chapter_title` trong sidecar `chXX.chunks.json`, `MatchTrackIndex` ưu tiên khớp sidecar → regex `Chương N`/số đầu dòng → fallback index mục lục, `MatchTocIndexForTrack` đồng bộ ngược mục lục khi hết bài; `AudioBookmarkService` lưu vị trí + tốc độ vào `%LOCALAPPDATA%\TranslateBook\audio_bookmarks.json`.
+  - Tạo UserControl dùng chung `desktop/Views/Controls/BookAudioBar.xaml(.cs)` tích hợp vào cả `EpubPreviewWindow` & `MdPreviewWindow`: luôn hiển thị (nếu chưa có MP3 thì hiện hướng dẫn + nút `Tạo audio` chuyển sang Audiobook; nếu có MP3 thì đầy đủ Play/Pause, `-15s`/`+15s`, `0.75x–2x`, âm lượng, nhớ vị trí, phím tắt `Space`/`←`/`→` không xung đột `FindBar`/`SearchBox`).
+  - Sửa `MarkdownChapterHeaderRegex` trong `MainViewModel.cs` sang `^#{1,2}\s+` (khớp `audiobook_long.py` để hết lệch `43/5`, `26/1`), sửa `NeedsMissingAudioChapters` (`Mp3Count > 0`), thêm `AudioChapterStatusText` & nút `🎧 Nghe` / `Tạo audio` trên thẻ Output (`BooksPage.xaml`) & `AudioPage.xaml`.
+- **Kiểm chứng**:
+  - `dotnet build desktop/TranslateBook.csproj -c Release`: **0 Error, 0 Warning**.
+  - `dotnet test desktop.Tests/TranslateBook.Tests.csproj`: **54 passed, 0 failed** (gồm 12 test mới trong `desktop.Tests/VoiceAndReaderTests.cs`).
+  - Chụp và xem trực quan bằng WPF `RenderTargetBitmap` (do session nền không có desktop handle cho `PrintWindow`): tab Output (nút `🎧 Nghe`/`Tạo audio` và `Audio 43/43 chương`, `Audio 26/37 — thiếu 11`), `AudioPage` Cơ bản & Nâng cao ở `1400x900` & `1000x650`, `MdPreviewWindow` & `EpubPreviewWindow` cả khi có audio lẫn chưa có audio. Xoá thư mục tạm `working/tmp/ui_verify3/` và giữ `IsAdvancedMode=false` làm mặc định trong `~/.translate_book/config.json`.
+
+### File đổi
+- `desktop/Models/ApiConfig.cs` & `desktop/Models/BookStatus.cs`
+- `desktop/Services/PythonPipelineService.cs`, `UiFormatters.cs`
+- `desktop/Services/VoiceRecommender.cs` (mới), `ReaderAudioHelper.cs` (mới)
+- `desktop/ViewModels/MainViewModel.cs` & `desktop/ViewModels/MainViewModel.AudioUx.cs` (mới)
+- `desktop/Views/Controls/BookAudioBar.xaml` & `BookAudioBar.xaml.cs` (mới)
+- `desktop/Views/AudioPage.xaml`, `BooksPage.xaml`, `MainWindow.xaml.cs`
+- `desktop/Views/EpubPreviewWindow.xaml(.cs)`, `MdPreviewWindow.xaml(.cs)`
+- `desktop.Tests/VoiceAndReaderTests.cs` (mới)
+- `docs/STATE.md` & `docs/session_log.md`
+
+### Còn dở
+- Chưa dựng mini-player nổi ở đáy `MainWindow` (mục tuỳ chọn #6 của Phần II).
+- Chờ người dùng duyệt commit message.
+
+### Git
+- Chưa commit — chờ người dùng duyệt.
+
+
+## 2026-12-08 (lần 5) — Sửa số Audio N/M chương, trình phát ch01, thẻ Output co gọn theo hàng & BuildAudiobookArguments
+
+### Đã làm
+- **1. Sửa đếm số chương Audio & nút `"Tạo bù chương thiếu"` (`ReaderAudioHelper.cs`, `UiFormatters.cs`, `BookStatus.cs`, `MainViewModel.cs`)**:
+  - Đối chiếu trực tiếp với `detect_chapters()` trong `scripts/audiobook/audiobook_long.py`: thêm `ReaderAudioHelper.CountExpectedAudioChapters` ưu tiên `ScriptChapterRe` (`# Chương N`, `# 1. ...`, v.v., khi có trận khớp sẽ không đếm tiêu đề `##` con), chỉ fallback `^#{1,2}` (bỏ `^[0-9()（）]`, `Mục Lục`/`CONTENTS`/`目录`, `^[N] `) khi không có heading chính.
+  - Chặn `mp3Count > totalChapters` trong `BookDisplayHelper.FormatAudioChapterStatus`, `BookStatus.NeedsMissingAudioChapters` và `BookStatus.AudioProgressPercent`: khi văn bản `vi.md` đã sửa khiến số MP3 lớn hơn số chương mới (như `且以情深共白头`: 75 MP3 vs 73 chương), chỉ hiện `"Audio 75 chương"` và không hiện `"thiếu"`.
+  - Xác thực toàn bộ 13 sách Output thực tế khớp 100% logic Python (`Đắc Nhân Tâm` `43/43`, `Rung Na-uy` `26/37 — thiếu 11`, `且以情深` `Audio 75 chương`, `做一个刚刚好的女子 不攀附` `50/50`, `2` `61/67 — thiếu 6`, `3` `60/66 — thiếu 6`, `有境界` `34/35 — thiếu 1`, `有风骨` `81/86 — thiếu 5`, `有风骨 不迎合` `44/44`, `有多想要` `71/71`, `我在豪门` `3/225 — thiếu 222`, `不畏将来` & `你所谓的稳定` `Chưa có audio`).
+- **2. Trình phát Audio & Bookmark (`BookAudioBar.xaml.cs`, `ReaderAudioHelper.cs`, `EpubPreviewWindow.xaml.cs`, `MdPreviewWindow.xaml.cs`)**:
+  - Xác định nguyên nhân Rừng Na-uy từng mở ở `ch02.mp3` (`00:19`): file `ch01.mp3` chỉ dài `2.22s`, khi bấm `Nghe` (`autoStartAudio=true`) hệ thống phát hết intro 2.2s rồi tự chuyển sang `ch02.mp3` và lưu vào `audio_bookmarks.json`.
+  - Thêm `ReaderAudioHelper.SelectInitialTrack` (luôn mở ở track 0 / `00:00` khi không có bookmark hoặc bookmark không hợp lệ) và `BuildBookAudioKey` (thống nhất khóa bookmark theo `slug` giữa EPUB & MD).
+  - Thêm `if (!IsLoaded) return;` ở `TocTreeView_SelectedItemChanged`, và reset `AudioSlider.Maximum = 100; AudioTimeTotal.Text = "--:--"` trước `_mediaPlayer.Open(...)` trong `LoadTrack`.
+- **3. Thẻ Output co gọn theo hàng & nổi bật sách chọn từ `"Tạo audio"` (`BooksPage.xaml(.cs)`, `AudioPage.xaml(.cs)`, `BookStatus.cs`, `MainViewModel.cs`, `MainViewModel.AudioUx.cs`)**:
+  - Nhóm `OutputBooks` thành `OutputBookRows` (`BookRow` với `Columns` tự chỉnh `3/2/1` theo độ rộng `OutputScrollViewer`) dùng `<UniformGrid Rows="1" Columns="{Binding Columns}">`; gỡ `Height="362"` và `MinHeight="72"` vùng chip để hàng 0/1 chip co gọn (~305–310px, bỏ khoảng trống đen) nhưng các thẻ cùng hàng vẫn cao bằng nhau và hàng 2–3 chip không chạm thanh tiến độ.
+  - Thêm `BookStatus.IsSelectedTarget`, viền cyan `#00F0FF` + badge `"Đang chọn"` + `BringIntoView()` trong `AudioPage` khi người dùng bấm `"Tạo audio"` ở `BooksPage` (đã xác nhận nhảy đúng vào `不畏将来 不念过去`).
+- **4. Tách hàm thuần `BuildAudiobookArguments` (`PythonPipelineService.cs`) & Unit tests (`desktop.Tests/VoiceAndReaderTests.cs`)**:
+  - Tách `PythonPipelineService.BuildAudiobookArguments(...)` để unit test thẳng cả 3 preset (`standard` GPU batch 32 + `van_tinh_v2`, `fast`, `high`) và cấu hình Nâng cao tùy chỉnh.
+- **Kiểm chứng**:
+  - `dotnet build desktop/TranslateBook.csproj -c Release`: **0 Error, 0 Warning**.
+  - `dotnet test desktop.Tests/TranslateBook.Tests.csproj`: **60 passed, 0 failed** (từ 54 lên 60 test).
+  - Chụp & xem trực quan qua WPF `RenderTargetBitmap` (do session nền không có desktop handle cho `PrintWindow`): `BooksPage` Output (`1400x900` & `1000x650`), `AudioPage` Cơ bản sau khi bấm `"Tạo audio"` trên `不畏将来`, `AudioPage` Nâng cao (`1000x650`), `EpubPreviewWindow` (`Rung Na-uy` tại `Phần 1/26 ch01.mp3 00:02`), `MdPreviewWindow` (`Đắc Nhân Tâm ch01.mp3` & `不畏将来` chưa có audio). Đã xoá `working/tmp/ui_verify4/` và khôi phục `audio_bookmarks.json` + `config.json`.
+
+### File đổi
+- `desktop/Models/BookStatus.cs`
+- `desktop/Services/PythonPipelineService.cs`, `ReaderAudioHelper.cs`, `UiFormatters.cs`
+- `desktop/ViewModels/MainViewModel.cs`, `MainViewModel.AudioUx.cs`
+- `desktop/Views/AudioPage.xaml(.cs)`, `BooksPage.xaml(.cs)`, `Controls/BookAudioBar.xaml.cs`, `EpubPreviewWindow.xaml.cs`, `MdPreviewWindow.xaml.cs`
+- `desktop.Tests/VoiceAndReaderTests.cs`
+- `docs/STATE.md` & `docs/session_log.md`
+
+### Còn dở
+- Chưa dựng mini-player nổi ở đáy `MainWindow` (tuỳ chọn).
+- Chờ người dùng duyệt commit message.
+
+### Git
+- Chưa commit — chờ người dùng duyệt.

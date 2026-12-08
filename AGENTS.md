@@ -140,3 +140,16 @@ Dự án dịch sách tiếng Anh/Trung → tiếng Việt. AI (chat) là engine
 - Windows / PowerShell 5.1. Không dùng `&&`; dùng `;` và `if ($?)`.
 - Console mặc định cp1252 — khi in ký tự không-ASCII từ Python cần `sys.stdout.reconfigure(encoding='utf-8')`.
 - pandoc tại `C:\Users\Admin\AppData\Local\Pandoc\pandoc.exe`.
+
+## GIAO DIỆN DESKTOP (`desktop/`, WPF `net8.0-windows`)
+- **Cấu trúc trang**:
+  - `BooksPage` (Sách): quản lý `input/` và `output/books/`, dịch toàn bộ / dịch test chương / dịch bù chunk thiếu, xem preview EPUB/MD, hiển thị chip cảnh báo (`Văn bản mới hơn audio`, `Có đoạn lặp`, `Metadata lệch` + nút Sửa).
+  - `AudioPage` (Audiobook): cấu hình VieNeu-TTS v3 Turbo (mặc định `--gpu --batch-size 32 --ref-denoise auto`, hỗ trợ `--asr-check`, `--asr-cer-max`, `--asr-retries`, `--out-dir`, tự phát hiện `--model-dir`), quản lý giọng đọc theo `core/voices/active.json`.
+  - `QualityPage` (Chất lượng): đọc báo cáo ASR QA (`working/qa_audio/<slug>/chXX.json`) và `working/qa/duplicate_passages.md`, phát MP3 tại mốc giây lỗi, tạo lại chương (`--chapter N --force`), chạy `--scan --gpu`, `--confirm-only --gpu` và `find_duplicate_passages.py` (chỉ đọc + gọi script có sẵn).
+  - `ApiPage` (Cài đặt): cấu hình provider API dịch thuật & kiểm tra kết nối (gửi key qua header `x-goog-api-key`, che key trong log/lỗi).
+  - Bảng Realtime Console (`MainWindow`): gom lô 100ms, lọc từ khóa & mức (`Tất cả`/`Info`/`Cảnh báo`/`Lỗi`), `Chép lỗi`, `Lưu log` (giữ 20 file gần nhất trong `%LOCALAPPDATA%\TranslateBook\logs\`), tạm dừng tự cuộn + nút `Xuống cuối`.
+- **Build & Test**:
+  - Build Debug/Release: `dotnet build desktop/TranslateBook.csproj -c Debug` (hoặc `-c Release`) — yêu cầu 0 lỗi, 0 cảnh báo mới.
+  - Unit tests (`desktop.Tests/`): `dotnet test desktop.Tests/TranslateBook.Tests.csproj`.
+- **Xác định gốc dự án (`ProjectHelper`)**: đi ngược lên tìm thư mục chứa đồng thời `AGENTS.md` và `scripts/`, hoặc đặt biến môi trường `TRANSLATE_BOOK_ROOT=<đường-dẫn-repo>`.
+- **Lưu ý bảo mật `config.json`**: `ConfigService` hỗ trợ giải mã DPAPI (`dpapi:...`) và ghi file nguyên tử, nhưng hiện mặc định vẫn ghi `ApiKey` plaintext vào `~/.translate_book/config.json` vì `scripts/audiobook/suggest_music.py` đang đọc trực tiếp file này khi chạy `--music-auto`.
