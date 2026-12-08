@@ -28,21 +28,19 @@ namespace TranslateBook.Views
         private string _fullBookHtmlPath = "";
         private readonly Dictionary<string, int> _pathToChapterId = new();  // EPUB path → DOM chapter ID
         private readonly List<TocItem> _flatToc = new();  // Flattened TOC for audio sync
+        private bool _autoStartAudio;
 
-        private MediaPlayer? _mediaPlayer;
-        private DispatcherTimer? _timer;
-        private List<string> _audioFiles = new();
-        private int _currentTrackIndex = -1;
-        private bool _isDraggingSlider = false;
+        public event EventHandler? RequestCreateAudio;
 
         // Search state
         private bool _isSearchHighlightActive = false;
 
-        public EpubPreviewWindow(string epubFilePath = "")
+        public EpubPreviewWindow(string epubFilePath = "", bool autoStartAudio = false)
         {
             InitializeComponent();
             SystemThemeWatcher.Watch(this, WindowBackdropType.Mica, true);
             _epubFilePath = epubFilePath;
+            _autoStartAudio = autoStartAudio;
             _tempExtractPath = Path.Combine(Path.GetTempPath(), "TranslateBook_EpubPreview_" + Guid.NewGuid().ToString());
 
             Loaded += EpubPreviewWindow_Loaded;
@@ -57,7 +55,12 @@ namespace TranslateBook.Views
             _epubFilePath = path;
         }
 
-        private async void EpubPreviewWindow_Loaded(object sender, RoutedEventArgs e)
+        private void EpubPreviewWindow_Loaded(object sender, RoutedEventArgs e)
+        {
+            _ = InitializeEpubAsync();
+        }
+
+        private async Task InitializeEpubAsync()
         {
             try
             {
@@ -656,6 +659,7 @@ namespace TranslateBook.Views
 
         private void TocTreeView_SelectedItemChanged(object sender, RoutedPropertyChangedEventArgs<object> e)
         {
+            if (!IsLoaded) return;
             if (e.NewValue is TocItem selectedItem)
             {
                 if (!string.IsNullOrEmpty(selectedItem.FilePath))
@@ -821,33 +825,8 @@ namespace TranslateBook.Views
 
         private void SyncAudioToChapter(TocItem tocItem)
         {
-            if (_audioFiles.Count == 0) return;
-
-            int audioIndex = -1;
-
-            // Extract chapter number from title (e.g., "Chương 3: Tâm tư..." → 3)
-            if (!string.IsNullOrEmpty(tocItem.Title))
-            {
-                var match = System.Text.RegularExpressions.Regex.Match(tocItem.Title, @"Chương\s+(\d+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-                if (match.Success && int.TryParse(match.Groups[1].Value, out int chapterNum))
-                {
-                    // Audio files: ch01.mp3, ch02.mp3, ... → index = chapterNum - 1
-                    audioIndex = chapterNum - 1;
-                }
-            }
-
-            if (audioIndex >= 0 && audioIndex < _audioFiles.Count)
-            {
-                _currentTrackIndex = audioIndex;
-                LoadTrack(audioIndex);
-                // Show play button (don't auto-play when switching chapters)
-                if (_timer?.IsEnabled == true)
-                {
-                    _mediaPlayer?.Pause();
-                    _timer.Stop();
-                }
-                BtnAudioPlay.Content = "\uE768"; // Play icon (triangle)
-            }
+            int idx = _flatToc.IndexOf(tocItem);
+            AudioBar.SyncToChapter(tocItem.Title, idx >= 0 ? idx : null);
         }
 
         private void WebView_NavigationCompleted(object sender, Microsoft.Web.WebView2.Core.CoreWebView2NavigationCompletedEventArgs e)
@@ -864,7 +843,7 @@ namespace TranslateBook.Views
                 // Inject keyboard navigation script and scroll observer
                 InjectKeyboardNavScript();
                 // Restore previous reading position
-                RestoreReadingProgressAsync();
+                _ = RestoreReadingProgressAsync();
             }
         }
 
@@ -900,25 +879,41 @@ namespace TranslateBook.Views
             ApplyTypographySettings();
         }
 
-        private async void CmbMode_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        private void CmbMode_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
-            var item = CmbMode?.SelectedItem as ComboBoxItem;
-            var tag = item?.Tag?.ToString() ?? "vi";
-            var modeName = item?.Content?.ToString() ?? "chế độ";
+            _ = SwitchDisplayModeAsync();
+        }
 
-            if (LoadingOverlay != null)
+        private async Task SwitchDisplayModeAsync()
+        {
+            try
             {
-                if (TxtLoadingStatus != null)
-                    TxtLoadingStatus.Text = $"Đang chuyển sang {modeName}...";
-                LoadingOverlay.Visibility = Visibility.Visible;
+                var item = CmbMode?.SelectedItem as ComboBoxItem;
+                var tag = item?.Tag?.ToString() ?? "vi";
+                var modeName = item?.Content?.ToString() ?? "chế độ";
+
+                if (LoadingOverlay != null)
+                {
+                    if (TxtLoadingStatus != null)
+                        TxtLoadingStatus.Text = $"Đang chuyển sang {modeName}...";
+                    LoadingOverlay.Visibility = Visibility.Visible;
+                }
+
+                await Task.Yield();
+                ApplyDisplayMode(tag);
             }
-
-            await Task.Yield();
-            ApplyDisplayMode(tag);
-
-            if (LoadingOverlay != null)
+            catch (Exception ex)
             {
-                LoadingOverlay.Visibility = Visibility.Collapsed;
+                System.Diagnostics.Debug.WriteLine($"[EpubPreviewWindow.SwitchDisplayModeAsync] {ex}");
+                System.Windows.MessageBox.Show($"Lỗi chuyển chế độ hiển thị: {ex.Message}", "Lỗi",
+                    System.Windows.MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            finally
+            {
+                if (LoadingOverlay != null)
+                {
+                    LoadingOverlay.Visibility = Visibility.Collapsed;
+                }
             }
         }
 
@@ -1105,6 +1100,12 @@ namespace TranslateBook.Views
                         } else if (e.key === 'ArrowUp') {
                             window.chrome.webview.postMessage(JSON.stringify({action: 'prevChapter'}));
                             e.preventDefault();
+                        } else if (e.key === 'ArrowLeft') {
+                            window.chrome.webview.postMessage(JSON.stringify({action: 'skipBack'}));
+                            e.preventDefault();
+                        } else if (e.key === 'ArrowRight') {
+                            window.chrome.webview.postMessage(JSON.stringify({action: 'skipForward'}));
+                            e.preventDefault();
                         } else if (e.key === ' ') {
                             window.chrome.webview.postMessage(JSON.stringify({action: 'playPause'}));
                             e.preventDefault();
@@ -1151,7 +1152,13 @@ namespace TranslateBook.Views
                             ScrollToPrevChapter();
                             break;
                         case "playPause":
-                            BtnAudioPlayPause_Click(null, new RoutedEventArgs());
+                            AudioBar.TogglePlayPause();
+                            break;
+                        case "skipBack":
+                            AudioBar.SkipSeconds(-15);
+                            break;
+                        case "skipForward":
+                            AudioBar.SkipSeconds(15);
                             break;
                         case "escape":
                             Close();
@@ -1227,7 +1234,7 @@ namespace TranslateBook.Views
             });
         }
 
-        private async void RestoreReadingProgressAsync()
+        private async Task RestoreReadingProgressAsync()
         {
             if (string.IsNullOrEmpty(_epubFilePath) || WebView?.CoreWebView2 == null) return;
 
@@ -1246,9 +1253,9 @@ namespace TranslateBook.Views
                     await WebView.CoreWebView2.ExecuteScriptAsync(js);
                 }
             }
-            catch
+            catch (Exception ex)
             {
-                // Ignore restore errors
+                System.Diagnostics.Debug.WriteLine($"[EpubPreviewWindow.RestoreReadingProgressAsync] {ex.Message}");
             }
         }
 
@@ -1299,14 +1306,21 @@ namespace TranslateBook.Views
         {
             if (e.Handled) return;
 
-            switch (e.Key)
+            if (e.Key == Key.F5)
             {
-                case Key.F5:
-                    ReapplyThemeColors();
-                    ZoomPercent.Text = $"{(int)ZoomSlider.Value}%";
-                    e.Handled = true;
-                    break;
+                ReapplyThemeColors();
+                ZoomPercent.Text = $"{(int)ZoomSlider.Value}%";
+                e.Handled = true;
+                return;
             }
+
+            if (SearchBox?.IsKeyboardFocusWithin == true
+                || Keyboard.FocusedElement is System.Windows.Controls.TextBox
+                || Keyboard.FocusedElement is System.Windows.Controls.ComboBox)
+                return;
+
+            if (AudioBar.HandleShortcutKey(e.Key))
+                e.Handled = true;
         }
 
         // --- Search ---
@@ -1569,38 +1583,20 @@ namespace TranslateBook.Views
             return s.Replace("\\", "\\\\").Replace("'", "\\'").Replace("\"", "\\\"").Replace("\n", "\\n").Replace("\r", "");
         }
 
-        // --- Audio Player ---
+        // --- Audio Player (dùng BookAudioBar dùng chung) ---
 
         private void InitAudioPlayer()
         {
             try
             {
-                var bookDir = Path.GetDirectoryName(_epubFilePath);
-                if (bookDir == null) return;
+                AudioBar.CreateAudioRequested -= AudioBar_CreateAudioRequested;
+                AudioBar.CreateAudioRequested += AudioBar_CreateAudioRequested;
+                AudioBar.TrackChanged -= AudioBar_TrackChanged;
+                AudioBar.TrackChanged += AudioBar_TrackChanged;
 
-                var audioDir = Path.Combine(bookDir, "audiobook");
-                if (Directory.Exists(audioDir))
-                {
-                    var files = Directory.GetFiles(audioDir, "*.mp3").OrderBy(f => f).ToList();
-                    if (files.Count > 0)
-                        _audioFiles = files;
-                }
-
-                if (_audioFiles.Count == 0) return;
-
-                _mediaPlayer = new MediaPlayer();
-                _mediaPlayer.MediaEnded += MediaPlayer_MediaEnded;
-                _mediaPlayer.MediaOpened += MediaPlayer_MediaOpened;
-
-                _timer = new DispatcherTimer();
-                _timer.Interval = TimeSpan.FromMilliseconds(500);
-                _timer.Tick += Timer_Tick;
-
-                AudioBar.Visibility = Visibility.Visible;
-                VolumeSlider.Value = 0.8;
-                _mediaPlayer.Volume = 0.8;
-
-                LoadTrack(0);
+                var titles = _flatToc.Select(t => t.Title).ToList();
+                var key = ReaderAudioHelper.BuildBookAudioKey(null, _epubFilePath);
+                AudioBar.Initialize(key, _epubFilePath, titles, _autoStartAudio);
             }
             catch (Exception ex)
             {
@@ -1608,145 +1604,32 @@ namespace TranslateBook.Views
             }
         }
 
-        private void LoadTrack(int index)
+        private void AudioBar_CreateAudioRequested(object? sender, EventArgs e)
         {
-            if (index < 0 || index >= _audioFiles.Count || _mediaPlayer == null) return;
+            RequestCreateAudio?.Invoke(this, EventArgs.Empty);
+            Close();
+        }
 
-            _currentTrackIndex = index;
-
-            try
+        private void AudioBar_TrackChanged(object? sender, AudioTrackInfo track)
+        {
+            if (_flatToc.Count == 0) return;
+            var titles = _flatToc.Select(t => t.Title).ToList();
+            int tocIdx = ReaderAudioHelper.MatchTocIndexForTrack(track, titles);
+            if (tocIdx >= 0 && tocIdx < _flatToc.Count)
             {
-                _mediaPlayer.Open(new Uri(_audioFiles[index]));
-                AudioSlider.Value = 0;
-
-                // Get chapter name from audio file → find matching TOC title
-                var audioName = Path.GetFileNameWithoutExtension(_audioFiles[index]);
-                var numMatch = System.Text.RegularExpressions.Regex.Match(audioName, @"(\d+)");
-                if (numMatch.Success && int.TryParse(numMatch.Groups[1].Value, out int chNum))
-                {
-                    // Find TOC item with matching chapter number
-                    var tocItem = _flatToc.FirstOrDefault(t =>
-                        System.Text.RegularExpressions.Regex.IsMatch(t.Title, $@"Chương\s+{chNum}\b",
-                            System.Text.RegularExpressions.RegexOptions.IgnoreCase));
-                    AudioChapterName.Text = tocItem?.Title ?? $"Chương {chNum}";
-                }
+                var item = _flatToc[tocIdx];
+                if (!string.IsNullOrEmpty(item.FilePath))
+                    ScrollToChapter(item.FilePath, item.Title);
                 else
-                {
-                    AudioChapterName.Text = audioName;
-                }
+                    ScrollToChapterByTitle(item.Title);
             }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Debug.WriteLine($"Error loading audio track {index}: {ex.Message}");
-            }
-        }
-
-        private void MediaPlayer_MediaOpened(object? sender, EventArgs e)
-        {
-            if (_mediaPlayer != null && _mediaPlayer.NaturalDuration.HasTimeSpan)
-            {
-                AudioSlider.Maximum = _mediaPlayer.NaturalDuration.TimeSpan.TotalSeconds;
-                AudioTimeTotal.Text = _mediaPlayer.NaturalDuration.TimeSpan.ToString(@"mm\:ss");
-            }
-        }
-
-        private void MediaPlayer_MediaEnded(object? sender, EventArgs e)
-        {
-            BtnAudioNext_Click(this, new RoutedEventArgs());
-        }
-
-        private void Timer_Tick(object? sender, EventArgs e)
-        {
-            if (!_isDraggingSlider && _mediaPlayer != null && _mediaPlayer.Source != null && _mediaPlayer.NaturalDuration.HasTimeSpan)
-            {
-                AudioSlider.Value = _mediaPlayer.Position.TotalSeconds;
-                AudioTimeCurrent.Text = _mediaPlayer.Position.ToString(@"mm\:ss");
-            }
-        }
-
-        private void BtnAudioPlayPause_Click(object? sender, RoutedEventArgs e)
-        {
-            if (_mediaPlayer == null || _timer == null) return;
-
-            if (_timer.IsEnabled)
-            {
-                _mediaPlayer.Pause();
-                _timer.Stop();
-                BtnAudioPlay.Content = "\uE768"; // Play icon
-            }
-            else
-            {
-                _mediaPlayer.Play();
-                _timer.Start();
-                BtnAudioPlay.Content = "\uE769"; // Pause icon
-            }
-        }
-
-        private void BtnAudioPrev_Click(object? sender, RoutedEventArgs e)
-        {
-            if (_currentTrackIndex > 0)
-            {
-                bool wasPlaying = _timer?.IsEnabled ?? false;
-                LoadTrack(_currentTrackIndex - 1);
-                if (wasPlaying && _mediaPlayer != null) _mediaPlayer.Play();
-            }
-        }
-
-        private void BtnAudioNext_Click(object? sender, RoutedEventArgs e)
-        {
-            if (_currentTrackIndex < _audioFiles.Count - 1)
-            {
-                bool wasPlaying = _timer?.IsEnabled ?? false;
-                LoadTrack(_currentTrackIndex + 1);
-                if (wasPlaying && _mediaPlayer != null) _mediaPlayer.Play();
-            }
-            else
-            {
-                // Reached the end of the book
-                if (_mediaPlayer != null) _mediaPlayer.Stop();
-                if (_timer?.IsEnabled == true) _timer.Stop();
-                BtnAudioPlay.Content = "\uE768"; // Play icon
-            }
-        }
-
-        private void AudioSlider_DragStarted(object sender, System.Windows.Controls.Primitives.DragStartedEventArgs e)
-        {
-            _isDraggingSlider = true;
-        }
-
-        private void AudioSlider_DragCompleted(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e)
-        {
-            _isDraggingSlider = false;
-            if (_mediaPlayer != null && _mediaPlayer.Source != null)
-                _mediaPlayer.Position = TimeSpan.FromSeconds(AudioSlider.Value);
-        }
-
-        private void AudioSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
-        {
-            if (_isDraggingSlider && _mediaPlayer != null)
-                AudioTimeCurrent.Text = TimeSpan.FromSeconds(AudioSlider.Value).ToString(@"mm\:ss");
-        }
-
-        private void VolumeSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
-        {
-            if (_mediaPlayer != null)
-                _mediaPlayer.Volume = VolumeSlider.Value;
         }
 
         private void EpubPreviewWindow_Closed(object? sender, EventArgs e)
         {
             try
             {
-                _timer?.Stop();
-
-                if (_mediaPlayer != null)
-                {
-                    _mediaPlayer.MediaEnded -= MediaPlayer_MediaEnded;
-                    _mediaPlayer.MediaOpened -= MediaPlayer_MediaOpened;
-                    _mediaPlayer.Stop();
-                    _mediaPlayer.Close();
-                    _mediaPlayer = null;
-                }
+                AudioBar.Dispose();
 
                 // Giải phóng WebView2 để không giữ handle file ảnh/EPUB đã load
                 // (nếu không, việc xóa sách Output sau khi xem preview sẽ bị "Access denied")

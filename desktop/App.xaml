@@ -12,6 +12,9 @@
                 <ResourceDictionary Source="Themes/AppStyles.xaml" />
             </ResourceDictionary.MergedDictionaries>
             <converters:BoolToEmojiConverter x:Key="BoolToEmojiConverter" xmlns:converters="clr-namespace:TranslateBook.Converters"/>
+            <converters:InverseBoolToVisibilityConverter x:Key="InverseBoolToVisibilityConverter" xmlns:converters="clr-namespace:TranslateBook.Converters"/>
+            <converters:QaStatusToVietnameseConverter x:Key="QaStatusToVietnameseConverter" xmlns:converters="clr-namespace:TranslateBook.Converters"/>
+            <BooleanToVisibilityConverter x:Key="BoolToVisibilityConverter"/>
         </ResourceDictionary>
     </Application.Resources>
 </Application>

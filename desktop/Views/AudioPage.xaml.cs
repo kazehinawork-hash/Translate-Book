@@ -1,18 +1,87 @@
+using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Threading;
+using Microsoft.Win32;
 
 namespace TranslateBook.Views;
 
 public partial class AudioPage : Page
 {
+    private ViewModels.MainViewModel? _subscribedVm;
+
     public AudioPage()
     {
         InitializeComponent();
+        Unloaded += AudioPage_Unloaded;
+    }
+
+    private void AudioPage_Unloaded(object sender, RoutedEventArgs e)
+    {
+        if (_subscribedVm != null)
+        {
+            _subscribedVm.PropertyChanged -= Vm_PropertyChanged;
+            _subscribedVm = null;
+        }
     }
 
     private void Page_Loaded(object sender, RoutedEventArgs e)
     {
         if (DataContext == null)
             DataContext = Window.GetWindow(this)?.DataContext;
+
+        if (DataContext is ViewModels.MainViewModel vm)
+        {
+            if (_subscribedVm != null && !ReferenceEquals(_subscribedVm, vm))
+                _subscribedVm.PropertyChanged -= Vm_PropertyChanged;
+            if (!ReferenceEquals(_subscribedVm, vm))
+            {
+                vm.PropertyChanged += Vm_PropertyChanged;
+                _subscribedVm = vm;
+            }
+            ScrollToSelectedAudioBook();
+        }
+    }
+
+    private void Vm_PropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(ViewModels.MainViewModel.SelectedAudioBook))
+            ScrollToSelectedAudioBook();
+    }
+
+    private void ScrollToSelectedAudioBook()
+    {
+        if (DataContext is not ViewModels.MainViewModel vm
+            || vm.SelectedAudioBook == null
+            || AudioBooksItemsControl == null)
+            return;
+
+        Dispatcher.InvokeAsync(() =>
+        {
+            if (AudioBooksItemsControl.ItemContainerGenerator.ContainerFromItem(vm.SelectedAudioBook) is FrameworkElement container)
+                container.BringIntoView();
+        }, DispatcherPriority.Loaded);
+    }
+
+    private void BrowseModelDir_Click(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is not ViewModels.MainViewModel vm) return;
+        var dlg = new OpenFolderDialog { Title = "Chọn thư mục Model LoRA (--model-dir)" };
+        if (dlg.ShowDialog() == true)
+            vm.AudioModelDir = dlg.FolderName;
+    }
+
+    private void BrowseOutDir_Click(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is not ViewModels.MainViewModel vm) return;
+        var dlg = new OpenFolderDialog { Title = "Chọn thư mục xuất thử nghiệm (--out-dir)" };
+        if (dlg.ShowDialog() == true)
+            vm.AudioOutDir = dlg.FolderName;
+    }
+
+    private void ClearOutDir_Click(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is ViewModels.MainViewModel vm)
+            vm.AudioOutDir = "";
     }
 }

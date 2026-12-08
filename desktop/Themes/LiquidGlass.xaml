@@ -759,7 +759,7 @@
         </Setter>
     </Style>
 
-    <!-- ===== 14A. GLASS THIN SCROLLBAR (Thanh cuộn mỏng kính mờ siêu thực Liquid Glass 3.0) ===== -->
+    <!-- ===== 14A. GLASS THIN SCROLLBAR (Thanh cuộn kính mờ Liquid Glass 3.0 — rõ nét & dễ kéo) ===== -->
     <Style x:Key="GlassScrollBarThumbVertical" TargetType="Thumb">
         <Setter Property="OverridesDefaultStyle" Value="True"/>
         <Setter Property="IsTabStop" Value="False"/>
@@ -767,21 +767,20 @@
             <Setter.Value>
                 <ControlTemplate TargetType="Thumb">
                     <Grid>
-                        <!-- Thân thanh cuộn bo góc dạng viên thuốc (Pill) trong suốt phát quang -->
-                        <Border x:Name="ThumbVisual" CornerRadius="3" Margin="1,2"
-                                Background="{DynamicResource GlassElementBackgroundBrush}"
-                                BorderBrush="{DynamicResource GlassGradientBorderBrush}"
-                                BorderThickness="0.8" Opacity="0.65"/>
+                        <Border x:Name="ThumbVisual" CornerRadius="4" Margin="1.5,2"
+                                Background="#6694A3B8"
+                                BorderBrush="#88CBD5E1"
+                                BorderThickness="0.8" Opacity="0.9"/>
                     </Grid>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
                             <Setter TargetName="ThumbVisual" Property="Opacity" Value="1"/>
-                            <Setter TargetName="ThumbVisual" Property="Background" Value="{DynamicResource GlassBackgroundHoverBrush}"/>
-                            <Setter TargetName="ThumbVisual" Property="BorderBrush" Value="#00F0FF"/>
+                            <Setter TargetName="ThumbVisual" Property="Background" Value="#8800F0FF"/>
+                            <Setter TargetName="ThumbVisual" Property="BorderBrush" Value="#CC00F0FF"/>
                         </Trigger>
                         <Trigger Property="IsDragging" Value="True">
                             <Setter TargetName="ThumbVisual" Property="Opacity" Value="1"/>
-                            <Setter TargetName="ThumbVisual" Property="Background" Value="{DynamicResource GlassBackgroundActiveBrush}"/>
+                            <Setter TargetName="ThumbVisual" Property="Background" Value="#AA00F0FF"/>
                             <Setter TargetName="ThumbVisual" Property="BorderBrush" Value="{DynamicResource AccentFillColorDefaultBrush}"/>
                         </Trigger>
                     </ControlTemplate.Triggers>
@@ -797,20 +796,20 @@
             <Setter.Value>
                 <ControlTemplate TargetType="Thumb">
                     <Grid>
-                        <Border x:Name="ThumbVisual" CornerRadius="3" Margin="2,1"
-                                Background="{DynamicResource GlassElementBackgroundBrush}"
-                                BorderBrush="{DynamicResource GlassGradientBorderBrush}"
-                                BorderThickness="0.8" Opacity="0.65"/>
+                        <Border x:Name="ThumbVisual" CornerRadius="4" Margin="2,1.5"
+                                Background="#6694A3B8"
+                                BorderBrush="#88CBD5E1"
+                                BorderThickness="0.8" Opacity="0.9"/>
                     </Grid>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
                             <Setter TargetName="ThumbVisual" Property="Opacity" Value="1"/>
-                            <Setter TargetName="ThumbVisual" Property="Background" Value="{DynamicResource GlassBackgroundHoverBrush}"/>
-                            <Setter TargetName="ThumbVisual" Property="BorderBrush" Value="#00F0FF"/>
+                            <Setter TargetName="ThumbVisual" Property="Background" Value="#8800F0FF"/>
+                            <Setter TargetName="ThumbVisual" Property="BorderBrush" Value="#CC00F0FF"/>
                         </Trigger>
                         <Trigger Property="IsDragging" Value="True">
                             <Setter TargetName="ThumbVisual" Property="Opacity" Value="1"/>
-                            <Setter TargetName="ThumbVisual" Property="Background" Value="{DynamicResource GlassBackgroundActiveBrush}"/>
+                            <Setter TargetName="ThumbVisual" Property="Background" Value="#AA00F0FF"/>
                             <Setter TargetName="ThumbVisual" Property="BorderBrush" Value="{DynamicResource AccentFillColorDefaultBrush}"/>
                         </Trigger>
                     </ControlTemplate.Triggers>
@@ -825,35 +824,35 @@
         <Setter Property="SnapsToDevicePixels" Value="True"/>
         <Style.Triggers>
             <Trigger Property="Orientation" Value="Vertical">
-                <Setter Property="Width" Value="7"/>
-                <Setter Property="MinWidth" Value="7"/>
+                <Setter Property="Width" Value="10"/>
+                <Setter Property="MinWidth" Value="10"/>
                 <Setter Property="Template">
                     <Setter.Value>
                         <ControlTemplate TargetType="ScrollBar">
-                            <Grid x:Name="Bg" Background="Transparent" SnapsToDevicePixels="True">
-                                <Track x:Name="PART_Track" IsDirectionReversed="True" HorizontalAlignment="Center" Width="7">
+                            <Border x:Name="Bg" Background="#14FFFFFF" CornerRadius="5" Margin="0,2" SnapsToDevicePixels="True">
+                                <Track x:Name="PART_Track" IsDirectionReversed="True" HorizontalAlignment="Center" Width="10">
                                     <Track.Thumb>
                                         <Thumb Style="{StaticResource GlassScrollBarThumbVertical}"/>
                                     </Track.Thumb>
                                 </Track>
-                            </Grid>
+                            </Border>
                         </ControlTemplate>
                     </Setter.Value>
                 </Setter>
             </Trigger>
             <Trigger Property="Orientation" Value="Horizontal">
-                <Setter Property="Height" Value="7"/>
-                <Setter Property="MinHeight" Value="7"/>
+                <Setter Property="Height" Value="10"/>
+                <Setter Property="MinHeight" Value="10"/>
                 <Setter Property="Template">
                     <Setter.Value>
                         <ControlTemplate TargetType="ScrollBar">
-                            <Grid x:Name="Bg" Background="Transparent" SnapsToDevicePixels="True">
-                                <Track x:Name="PART_Track" HorizontalAlignment="Stretch" VerticalAlignment="Center" Height="7">
+                            <Border x:Name="Bg" Background="#14FFFFFF" CornerRadius="5" Margin="2,0" SnapsToDevicePixels="True">
+                                <Track x:Name="PART_Track" HorizontalAlignment="Stretch" VerticalAlignment="Center" Height="10">
                                     <Track.Thumb>
                                         <Thumb Style="{StaticResource GlassScrollBarThumbHorizontal}"/>
                                     </Track.Thumb>
                                 </Track>
-                            </Grid>
+                            </Border>
                         </ControlTemplate>
                     </Setter.Value>
                 </Setter>

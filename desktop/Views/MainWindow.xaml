@@ -4,7 +4,7 @@
         xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
         xmlns:vm="clr-namespace:TranslateBook.ViewModels"
         xmlns:views="clr-namespace:TranslateBook.Views"
-        Title="Translate Book" Width="1180" Height="780" MinWidth="920" MinHeight="580"
+        Title="Translate Book" Width="1180" Height="780" MinWidth="960" MinHeight="600"
         WindowStartupLocation="CenterScreen"
         WindowBackdropType="Acrylic" ExtendsContentIntoTitleBar="True" WindowCornerPreference="Round"
         Background="Transparent"
@@ -74,14 +74,14 @@
             </Border.OpacityMask>
             <Grid>
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="*" MinWidth="540"/>
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition x:Name="LogColumnDef" Width="{Binding LogPanelColumnWidth, Mode=TwoWay, FallbackValue=320, TargetNullValue=320}" MinWidth="36" MaxWidth="900"/>
                 </Grid.ColumnDefinitions>
 
                 <!-- Left Nav + Main Page Content (Menu dạng viên thuốc viền gương Glass 3.0 - Cố định) -->
                 <ui:NavigationView Grid.Column="0" x:Name="NavView"
-                                   IsPaneOpen="True" OpenPaneLength="210"
+                                   IsPaneOpen="True" OpenPaneLength="195"
                                    PaneDisplayMode="Left"
                                    IsBackButtonVisible="Collapsed" IsPaneToggleVisible="False"
                                    Margin="0"
@@ -130,6 +130,12 @@
                                 </Grid>
                             </ui:NavigationViewItem.Content>
                         </ui:NavigationViewItem>
+
+                        <!-- Menu Chất lượng (C1: ASR QA & Kiểm lặp) -->
+                        <ui:NavigationViewItem Content="Chất lượng"
+                                               TargetPageType="{x:Type views:QualityPage}"
+                                               Icon="{ui:SymbolIcon ShieldCheckmark24}"
+                                               Style="{StaticResource GlassNavPillItem}"/>
                     </ui:NavigationView.MenuItems>
 
                     <ui:NavigationView.FooterMenuItems>
@@ -267,55 +273,91 @@
                                          </Grid.ColumnDefinitions>
 
                                          <!-- Bên trái: Live Pulse + Tiêu đề Console -->
-                                         <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                         <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center"
+                                                     ToolTip="Realtime Console">
                                              <Control Style="{StaticResource LiveGlowPulseDot}" Margin="0,0,8,0" VerticalAlignment="Center"/>
-                                             <TextBlock Text="Realtime Console" FontWeight="Bold" FontSize="12.5"
+                                             <TextBlock Text="Console" FontWeight="Bold" FontSize="12.5"
                                                         Foreground="{DynamicResource TextFillColorPrimaryBrush}" VerticalAlignment="Center"/>
                                          </StackPanel>
 
-                                         <!-- Bên phải: Các nút icon thao tác (Sao chép, Xóa sạch, Thu gọn) -->
+                                         <!-- Bên phải: Các nút icon thao tác (Sao chép, Chép lỗi, Lưu log, Xóa sạch, Thu gọn) -->
                                          <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                                             <Button Width="28" Height="28" Margin="0,0,4,0" Cursor="Hand"
+                                             <Button Width="26" Height="26" Margin="0,0,3,0" Cursor="Hand"
                                                      Style="{StaticResource GlassIconButton}"
                                                      ToolTip="Sao chép toàn bộ nội dung Log" Click="CopyLogButton_Click">
-                                                 <ui:SymbolIcon Symbol="Copy24" FontSize="13"/>
+                                                 <ui:SymbolIcon Symbol="Copy24" FontSize="12"/>
                                              </Button>
-                                             <Button Width="28" Height="28" Margin="0,0,4,0" Cursor="Hand"
+                                             <Button Height="26" Padding="6,0" Margin="0,0,3,0" Cursor="Hand" FontSize="10"
+                                                     Style="{StaticResource GlassPlainButton}"
+                                                     ToolTip="Chép các dòng Lỗi và Cảnh báo vào Clipboard" Click="CopyErrorsButton_Click"
+                                                     Content="Chép lỗi"/>
+                                             <Button Height="26" Padding="6,0" Margin="0,0,3,0" Cursor="Hand" FontSize="10"
+                                                     Style="{StaticResource GlassPlainButton}"
+                                                     ToolTip="Lưu log ra %LOCALAPPDATA%\TranslateBook\logs (giữ 20 file gần nhất)" Click="SaveLogButton_Click"
+                                                     Content="Lưu log"/>
+                                             <Button Width="26" Height="26" Margin="0,0,3,0" Cursor="Hand"
                                                      Style="{StaticResource GlassIconButton}"
                                                      ToolTip="Xóa sạch màn hình Log" Click="ClearLogButton_Click">
-                                                 <ui:SymbolIcon Symbol="Delete24" FontSize="13" Foreground="#FFEF5350"/>
+                                                 <ui:SymbolIcon Symbol="Delete24" FontSize="12" Foreground="#FFEF5350"/>
                                              </Button>
-                                             <Button Width="28" Height="28" Margin="0,0,6,0" Cursor="Hand"
+                                             <Button Width="26" Height="26" Margin="0,0,4,0" Cursor="Hand"
                                                      Style="{StaticResource GlassIconButton}"
                                                      ToolTip="Dừng khẩn cấp tiến trình đang chạy"
                                                      Command="{Binding CancelCommand}">
-                                                 <ui:SymbolIcon Symbol="Stop24" FontSize="13" Foreground="#FF5252"/>
+                                                 <ui:SymbolIcon Symbol="Stop24" FontSize="12" Foreground="#FF5252"/>
                                              </Button>
                                              
                                              <!-- Nút thu gọn dạng Pill kính mờ sang trọng -->
-                                             <Button Width="28" Height="28" Cursor="Hand"
+                                             <Button Width="26" Height="26" Cursor="Hand"
                                                      Style="{StaticResource GlassCollapseButton}"
                                                      ToolTip="Thu gọn bảng Log (Ctrl+/)"
                                                      Command="{Binding ToggleLogCommand}">
-                                                 <ui:SymbolIcon Symbol="ChevronRight24" FontSize="13"/>
+                                                 <ui:SymbolIcon Symbol="ChevronRight24" FontSize="12"/>
                                              </Button>
                                          </StackPanel>
                                      </Grid>
 
-                                     <!-- Tầng 2: Thanh tìm kiếm / Lọc log phủ rộng thoáng đãng -->
-                                     <ui:TextBox x:Name="LogFilterBox" Height="28"
-                                                 PlaceholderText="🔍 Lọc log theo từ khóa..." 
-                                                 Style="{StaticResource InteractiveTextBox}" FontSize="11"
-                                                 Text="{Binding LogFilter, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                                 TextChanged="LogFilterBox_TextChanged"/>
+                                     <!-- Tầng 2: Thanh tìm kiếm từ khóa + Lọc mức (Info/Warning/Error) -->
+                                     <Grid>
+                                         <Grid.ColumnDefinitions>
+                                             <ColumnDefinition Width="*"/>
+                                             <ColumnDefinition Width="6"/>
+                                             <ColumnDefinition Width="92"/>
+                                         </Grid.ColumnDefinitions>
+                                         <ui:TextBox x:Name="LogFilterBox" Grid.Column="0" Height="28"
+                                                     PlaceholderText="🔍 Lọc log theo từ khóa..." 
+                                                     Style="{StaticResource InteractiveTextBox}" FontSize="11"
+                                                     Text="{Binding LogFilter, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                     TextChanged="LogFilterBox_TextChanged"/>
+                                         <ComboBox x:Name="LogLevelCombo" Grid.Column="2" Height="28" FontSize="11"
+                                                   SelectedValuePath="Tag"
+                                                   SelectedValue="{Binding LogLevelFilter, Mode=TwoWay}"
+                                                   SelectionChanged="LogLevelFilter_SelectionChanged"
+                                                   ToolTip="Lọc theo mức độ log"
+                                                   Style="{StaticResource GlassComboBox}">
+                                             <ComboBoxItem Content="Tất cả" Tag="all"/>
+                                             <ComboBoxItem Content="Info" Tag="info"/>
+                                             <ComboBoxItem Content="Cảnh báo" Tag="warning"/>
+                                             <ComboBoxItem Content="Lỗi" Tag="error"/>
+                                         </ComboBox>
+                                     </Grid>
                                  </StackPanel>
                              </Border>
 
-                             <!-- Khu vực hiển thị dòng Log Console (RichTextBox tự cuộn nội dung, phủ kín toàn bộ chiều cao Row 1) -->
-                             <RichTextBox x:Name="LogBox" Grid.Row="1"
-                                          Style="{StaticResource LogRichTextBox}"
-                                          FontFamily="Consolas" FontSize="11"
-                                          VerticalAlignment="Stretch" HorizontalAlignment="Stretch"/>
+                             <!-- Khu vực hiển thị dòng Log Console + nút nổi Xuống cuối (C3) -->
+                             <Grid Grid.Row="1">
+                                 <RichTextBox x:Name="LogBox"
+                                              Style="{StaticResource LogRichTextBox}"
+                                              FontFamily="Consolas" FontSize="11"
+                                              VerticalAlignment="Stretch" HorizontalAlignment="Stretch"/>
+                                 <Button x:Name="BtnScrollToEnd" Content="⬇ Xuống cuối"
+                                         HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                                         Margin="0,0,14,10" Height="26" Padding="10,0" FontSize="11"
+                                         Visibility="Collapsed"
+                                         Style="{StaticResource GlassPlainButton}"
+                                         ToolTip="Tiếp tục tự cuộn xuống dòng log mới nhất"
+                                         Click="ScrollToEndButton_Click"/>
+                             </Grid>
 
                              <!-- AI Thinking & Processing Live Status Bar (Hiệu ứng AI đang suy nghĩ - Đồng bộ Liquid Glass 3.0) -->
                              <Border Grid.Row="2" Background="{DynamicResource GlassElementBackground2Brush}" Padding="12,7"

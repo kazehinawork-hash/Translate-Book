@@ -24,20 +24,39 @@ public partial class BookStatus : ObservableObject
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(StatusText))]
     [NotifyPropertyChangedFor(nameof(ProgressPercent))]
+    [NotifyPropertyChangedFor(nameof(ChunksDisplay))]
     private bool _hasViMd;
     
-    [ObservableProperty] private bool _hasEpub;
-    [ObservableProperty] private int _mp3Count;
-    [ObservableProperty] private int _totalChapters;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(EpubDisplay))]
+    private bool _hasEpub;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(AudioDisplay))]
+    [NotifyPropertyChangedFor(nameof(HasAudio))]
+    [NotifyPropertyChangedFor(nameof(AudioChapterStatusText))]
+    [NotifyPropertyChangedFor(nameof(NeedsMissingAudioChapters))]
+    [NotifyPropertyChangedFor(nameof(ListenButtonText))]
+    [NotifyPropertyChangedFor(nameof(ListenButtonToolTip))]
+    [NotifyPropertyChangedFor(nameof(AudioProgressPercent))]
+    private int _mp3Count;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(AudioChapterStatusText))]
+    [NotifyPropertyChangedFor(nameof(NeedsMissingAudioChapters))]
+    [NotifyPropertyChangedFor(nameof(AudioProgressPercent))]
+    private int _totalChapters;
     
     [ObservableProperty] 
     [NotifyPropertyChangedFor(nameof(ProgressPercent))]
     [NotifyPropertyChangedFor(nameof(StatusText))]
+    [NotifyPropertyChangedFor(nameof(ChunksDisplay))]
     private int _progressCount;
     
     [ObservableProperty] 
     [NotifyPropertyChangedFor(nameof(ProgressPercent))]
     [NotifyPropertyChangedFor(nameof(StatusText))]
+    [NotifyPropertyChangedFor(nameof(ChunksDisplay))]
     private int _totalChunks;
     
     [ObservableProperty] 
@@ -52,6 +71,30 @@ public partial class BookStatus : ObservableObject
 
     /// <summary>Absolute path to a cover image if one exists, else empty.</summary>
     [ObservableProperty] private string _coverPath = "";
+
+    /// <summary>Giọng đã dùng tạo audio cho sách (hoặc tên giọng active nếu chưa rõ).</summary>
+    [ObservableProperty] private string _audioVoice = "";
+
+    /// <summary>Đánh dấu thẻ sách đang được điều hướng tới từ nút Tạo audio.</summary>
+    [ObservableProperty] private bool _isSelectedTarget;
+
+    // === Cảnh báo chất lượng / đồng bộ (C2) ===
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasAnyWarning))]
+    private bool _isTextNewerThanAudio;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasAnyWarning))]
+    private bool _hasDuplicatePassages;
+
+    [ObservableProperty]
+    private int _duplicatePassageCount;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasAnyWarning))]
+    private bool _hasMetadataMismatch;
+
+    public bool HasAnyWarning => IsTextNewerThanAudio || HasDuplicatePassages || HasMetadataMismatch;
 
     // === Per-book pipeline config (chỉnh ngay trong card Input) ===
 
@@ -105,7 +148,9 @@ public partial class BookStatus : ObservableObject
     public double AudioProgressPercent =>
         IsBusy && BusyProgressPercent >= 0
             ? Math.Clamp(BusyProgressPercent, 0, 100)
-            : (AudioTotal > 0 ? (double)AudioDone / AudioTotal * 100 : (Mp3Count > 0 && TotalChapters > 0 ? (double)Mp3Count / TotalChapters * 100 : 0));
+            : (Mp3Count > 0 && TotalChapters > 0 && Mp3Count <= TotalChapters
+                ? (double)Mp3Count / TotalChapters * 100
+                : (Mp3Count > 0 ? 100 : 0));
 
     public string StatusText
     {
@@ -149,4 +194,21 @@ public partial class BookStatus : ObservableObject
     public string DisplayTitle => !string.IsNullOrEmpty(Title)
         ? Title
         : new CultureInfo("vi-VN").TextInfo.ToTitleCase(Slug.Replace("-", " ").ToLower());
+
+    public string ChunksDisplay => Services.BookDisplayHelper.FormatChunksDisplay(ProgressCount, TotalChunks, HasViMd);
+    public string EpubDisplay => Services.BookDisplayHelper.FormatEpubDisplay(HasEpub);
+    public string AudioDisplay => Services.BookDisplayHelper.FormatAudioDisplay(Mp3Count);
+    public bool HasAudio => Mp3Count > 0;
+    public bool NeedsMissingAudioChapters => Mp3Count > 0 && TotalChapters > 0 && Mp3Count < TotalChapters;
+    public string AudioChapterStatusText => Services.BookDisplayHelper.FormatAudioChapterStatus(Mp3Count, TotalChapters);
+    public string ListenButtonText => Mp3Count > 0 ? "Nghe" : "Chưa có audio";
+    public string ListenButtonToolTip => Mp3Count > 0
+        ? "Mở trình đọc với audio sẵn sàng phát"
+        : "Chưa có audio — Bấm để sang trang Audiobook tạo audio";
+}
+
+public sealed class BookRow
+{
+    public int Columns { get; init; } = 3;
+    public IReadOnlyList<BookStatus> Items { get; init; } = Array.Empty<BookStatus>();
 }

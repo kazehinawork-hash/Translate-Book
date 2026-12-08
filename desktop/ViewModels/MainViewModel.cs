@@ -1,9 +1,11 @@
 using System;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -65,6 +67,7 @@ public partial class MainViewModel : ObservableObject
         }
     }
     [ObservableProperty] private string _logFilter = "";
+    [ObservableProperty] private string _logLevelFilter = "all";
 
     /// <summary>Trạng thái mở/thu gọn của NavigationView (sidebar trái).</summary>
     [ObservableProperty] private bool _isNavPaneOpen = true;
@@ -129,28 +132,100 @@ public partial class MainViewModel : ObservableObject
     [ObservableProperty] private long _totalTranslatedWords = 0;
     [ObservableProperty] private string _gpuPerformanceText = "RTF 0.12 (GPU RTX ~8x)";
 
-    // Audiobook extra properties
+    // Audiobook extra properties (chuẩn dự án VieNeu 3.8.6: batch 32)
     [ObservableProperty] private string _audioBitrate = "128k";
     [ObservableProperty] private bool _audioReadTitles = true;
     [ObservableProperty] private bool _audioMergeChapters;
     [ObservableProperty] private bool _audioForceRegenerate;
     [ObservableProperty] private string _audioChapterInput = "";
     [ObservableProperty] private bool _audioUseGpu = true;
-    [ObservableProperty] private int _audioBatchSize = 16;
+    [ObservableProperty] private int _audioBatchSize = 32;
     [ObservableProperty] private bool _audioMusicAuto = true;
     [ObservableProperty] private double _audioMusicVolume = 0.15;
+
+    // Tuỳ chọn pipeline mới (A4) & giọng active (A5)
+    [ObservableProperty] private bool _audioAsrCheck;
+    [ObservableProperty] private double _audioAsrCerMax = 0.15;
+    [ObservableProperty] private int _audioAsrRetries = 2;
+    [ObservableProperty] private string _audioRefDenoise = "auto";
+    [ObservableProperty] private string _audioModelDir = "";
+    [ObservableProperty] private string _audioOutDir = "";
+    [ObservableProperty] private bool _isModelDirSupported;
+    [ObservableProperty] private string _activeVoiceName = "";
+
+    public IReadOnlyList<string> RefDenoiseOptions { get; } = new[] { "auto", "on", "off" };
+
+    private bool _isLoadingAudioConfig;
+
+    partial void OnAudioBitrateChanged(string value) => OnAudioAdvancedSettingChanged();
+    partial void OnAudioReadTitlesChanged(bool value) => OnAudioAdvancedSettingChanged();
+    partial void OnAudioMergeChaptersChanged(bool value) => OnAudioAdvancedSettingChanged();
+    partial void OnAudioForceRegenerateChanged(bool value) => OnAudioAdvancedSettingChanged();
+    partial void OnAudioUseGpuChanged(bool value) => OnAudioAdvancedSettingChanged();
+    partial void OnAudioBatchSizeChanged(int value) => OnAudioAdvancedSettingChanged();
+    partial void OnAudioMusicAutoChanged(bool value) => OnAudioAdvancedSettingChanged();
+    partial void OnAudioMusicVolumeChanged(double value) => OnAudioAdvancedSettingChanged();
+    partial void OnAudioTemperatureChanged(double value) => OnAudioAdvancedSettingChanged();
+    partial void OnAudioTopKChanged(int value) => OnAudioAdvancedSettingChanged();
+    partial void OnAudioAsrCheckChanged(bool value) => OnAudioAdvancedSettingChanged();
+    partial void OnAudioAsrCerMaxChanged(double value) => OnAudioAdvancedSettingChanged();
+    partial void OnAudioAsrRetriesChanged(int value) => OnAudioAdvancedSettingChanged();
+    partial void OnAudioRefDenoiseChanged(string value) => OnAudioAdvancedSettingChanged();
+    partial void OnAudioModelDirChanged(string value) => OnAudioAdvancedSettingChanged();
+    partial void OnAudioOutDirChanged(string value) => OnAudioAdvancedSettingChanged();
 
     private const int MaxLogLines = 2000;
     private CancellationTokenSource? _currentCts;
     private readonly DispatcherTimer _progressTimer;
+    private readonly DispatcherTimer _logFlushTimer;
+    private readonly ConcurrentQueue<LogEntry> _pendingLogs = new();
+    private readonly ConcurrentQueue<AudioLogParseResult> _pendingAudioUpdates = new();
+    private readonly BookProgressScanner _progressScanner = new();
+    private readonly BookWarningService _warningService = new();
+    private readonly SemaphoreSlim _loadBooksSemaphore = new(1, 1);
+    private int _isRefreshingProgress;
+
+    public bool IsLoadingBooks { get; private set; }
+    public bool HasLoadedBooksOnce { get; private set; }
 
     /// <summary>Structured log entries so the UI can color and filter them.</summary>
     public readonly record struct LogEntry(string Text, string Level);
     public event Action<LogEntry>? LogEntryAdded;
+    public event Action<IReadOnlyList<LogEntry>>? LogBatchAdded;
     public event Action? LogCleared;
 
     public ObservableCollection<BookStatus> InputBooks { get; } = new();
     public ObservableCollection<BookStatus> OutputBooks { get; } = new();
+    public ObservableCollection<BookRow> OutputBookRows { get; } = new();
+
+    [ObservableProperty] private int _outputColumns = 3;
+    [ObservableProperty] private string _outputSearchText = "";
+
+    partial void OnOutputColumnsChanged(int value) => RebuildOutputBookRows();
+    partial void OnOutputSearchTextChanged(string value) => RebuildOutputBookRows();
+
+    public void RebuildOutputBookRows()
+    {
+        var q = (OutputSearchText ?? "").Trim();
+        IEnumerable<BookStatus> filtered = OutputBooks;
+        if (!string.IsNullOrEmpty(q))
+        {
+            var ql = q.ToLowerInvariant();
+            filtered = OutputBooks.Where(b =>
+                b.Slug.ToLowerInvariant().Contains(ql)
+                || b.DisplayTitle.ToLowerInvariant().Contains(ql)
+                || b.Initial.ToLowerInvariant() == ql
+                || (!string.IsNullOrEmpty(b.FilePath)
+                    && Path.GetFileName(b.FilePath).ToLowerInvariant().Contains(ql)));
+        }
+
+        OutputBookRows.Clear();
+        int cols = Math.Clamp(OutputColumns, 1, 6);
+        foreach (var chunk in BookDisplayHelper.GroupIntoRows(filtered, cols))
+        {
+            OutputBookRows.Add(new BookRow { Columns = cols, Items = chunk });
+        }
+    }
 
     // Live stopwatch for AI processing
     [ObservableProperty] private string _liveElapsedText = "";
@@ -166,77 +241,63 @@ public partial class MainViewModel : ObservableObject
         LoadApiConfigForSelectedProvider();
     }
 
+    private const int DefaultPageSize = 50; // giữ nguyên logic hiện có
+
+    private static void LogSwallowed(string where, Exception ex, bool warn = false, Action<string, string>? uiLog = null)
+    {
+        Debug.WriteLine($"[{where}] {ex.GetType().Name}: {ex.Message}");
+        if (warn && uiLog != null)
+            uiLog($"[Cảnh báo] {where}: {ex.Message}", "warning");
+    }
+
+    private static void ShowSnackbarSafe(string message, bool isError)
+    {
+        try
+        {
+            var app = Application.Current;
+            if (app == null) return;
+            app.Dispatcher.InvokeAsync(() =>
+            {
+                if (app.MainWindow is MainWindow mw)
+                    mw.ShowSnackbar(message, isError);
+            });
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"[ShowSnackbarSafe] {ex.Message}");
+        }
+    }
+
     public MainViewModel()
     {
         _projectRoot = ProjectHelper.FindProjectRoot();
         _pipeline = new PythonPipelineService(_projectRoot);
+
+        _logFlushTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
+        _logFlushTimer.Tick += (s, e) => FlushPendingLogs();
+        _logFlushTimer.Start();
+
         _pipeline.OutputReceived += msg =>
         {
-            if (App.Current != null)
+            // Phân tích tiến độ audio ngay trên luồng nền, đẩy lô về UI mỗi 100ms
+            try
             {
-                App.Current.Dispatcher.Invoke(() =>
-                {
-                    AppendLog(msg);
-
-                    // Tự động phân tích log Audiobook để cập nhật realtime Progress trên thẻ Audio
-                    try
-                    {
-                        var activeAudioBook = OutputBooks.FirstOrDefault(b => b.IsBusy);
-                        if (activeAudioBook != null)
-                        {
-                            // 1. Bắt dòng: [Chương X/Y] hoặc Chapter X/Y
-                            var chMatch = System.Text.RegularExpressions.Regex.Match(msg, @"(?:\[Chương|Chapter|Chương)\s*(\d+)\s*/\s*(\d+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-                            if (chMatch.Success && int.TryParse(chMatch.Groups[1].Value, out int chCur) && int.TryParse(chMatch.Groups[2].Value, out int chTot))
-                            {
-                                activeAudioBook.AudioDone = chCur;
-                                activeAudioBook.AudioTotal = chTot;
-                                activeAudioBook.BusyStatusText = $"Đang tạo Audio: Chương {chCur}/{chTot}";
-                                if (chTot > 0)
-                                {
-                                    activeAudioBook.BusyProgressPercent = Math.Clamp(((double)(chCur - 1) / chTot) * 100, 0, 100);
-                                }
-                            }
-
-                            // 2. Bắt dòng chunk audio: [chunk X/Y]
-                            var chunkMatch = System.Text.RegularExpressions.Regex.Match(msg, @"(?:chunk|đoạn)\s*(\d+)\s*/\s*(\d+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-                            if (chunkMatch.Success && int.TryParse(chunkMatch.Groups[1].Value, out int ckCur) && int.TryParse(chunkMatch.Groups[2].Value, out int ckTot))
-                            {
-                                activeAudioBook.BusyDetailText = $"Đang đọc chunk {ckCur}/{ckTot}...";
-                                if (activeAudioBook.AudioTotal > 0 && ckTot > 0)
-                                {
-                                    double baseP = ((double)(Math.Max(1, activeAudioBook.AudioDone) - 1) / activeAudioBook.AudioTotal) * 100;
-                                    double stepP = (1.0 / activeAudioBook.AudioTotal) * ((double)ckCur / ckTot) * 100;
-                                    activeAudioBook.BusyProgressPercent = Math.Clamp(baseP + stepP, 0, 99);
-                                }
-                            }
-
-                            // 3. Bắt dòng tốc độ RTF / GPU: RTF 0.12x hoặc GPU
-                            if (msg.Contains("RTF", StringComparison.OrdinalIgnoreCase))
-                            {
-                                var rtfMatch = System.Text.RegularExpressions.Regex.Match(msg, @"RTF\s*([0-9\.]+)");
-                                if (rtfMatch.Success)
-                                {
-                                    activeAudioBook.BusyDetailText = $"Tốc độ GPU RTX: RTF {rtfMatch.Groups[1].Value} (Siêu nhanh)";
-                                }
-                            }
-                        }
-                    }
-                    catch { }
-                });
+                var parsed = AudioLogParser.ParseLine(msg);
+                if (parsed != null)
+                    _pendingAudioUpdates.Enqueue(parsed);
             }
+            catch (Exception ex)
+            {
+                LogSwallowed("AudioLogParser", ex);
+            }
+            AppendLog(msg);
         };
         _pipeline.ErrorReceived += msg =>
         {
-            if (App.Current != null)
-            {
-                App.Current.Dispatcher.Invoke(() =>
-                {
-                    var isRealError = msg.Contains("Error") || msg.Contains("Exception") || msg.Contains("Traceback") || msg.Contains("Failed");
-                    var isWarning = msg.Contains("Warning") || msg.Contains("WARN") || msg.Contains("warning");
-                    var level = isRealError ? "error" : isWarning ? "warning" : "info";
-                    AppendLog(msg, level);
-                });
-            }
+            var isRealError = msg.Contains("Error") || msg.Contains("Exception") || msg.Contains("Traceback") || msg.Contains("Failed");
+            var isWarning = msg.Contains("Warning") || msg.Contains("WARN") || msg.Contains("warning");
+            var level = isRealError ? "error" : isWarning ? "warning" : "info";
+            AppendLog(msg, level);
         };
 
         // Keep the global busy overlay in sync with per-book busy states.
@@ -244,7 +305,7 @@ public partial class MainViewModel : ObservableObject
 
         _progressTimer = new DispatcherTimer();
         _progressTimer.Interval = TimeSpan.FromSeconds(3);
-        _progressTimer.Tick += (s, e) => RefreshBookProgress();
+        _progressTimer.Tick += (s, e) => _ = RefreshBookProgressAsync();
         _progressTimer.Start();
 
         _liveStopwatch = new System.Diagnostics.Stopwatch();
@@ -254,15 +315,102 @@ public partial class MainViewModel : ObservableObject
             if (_liveStopwatch != null && _liveStopwatch.IsRunning)
             {
                 var ts = _liveStopwatch.Elapsed;
-                LiveElapsedText = ts.TotalHours >= 1 
-                    ? $"{ts.Hours:D2}:{ts.Minutes:D2}:{ts.Seconds:D2}" 
+                LiveElapsedText = ts.TotalHours >= 1
+                    ? $"{ts.Hours:D2}:{ts.Minutes:D2}:{ts.Seconds:D2}"
                     : $"{ts.Minutes:D2}:{ts.Seconds:D2}";
             }
         };
 
-        LoadBooks();
+        if (string.IsNullOrEmpty(_projectRoot))
+        {
+            AppendLog(ProjectHelper.LastFindError, "error");
+            ShowSnackbarSafe(ProjectHelper.LastFindError, isError: true);
+        }
+
+        LoadAudioConfig();
+        ActiveVoiceName = _pipeline.GetActiveVoiceName();
         LoadApiStatus();
+        _ = LoadBooksAsync();
         _ = LoadVoicesAsync();
+        _ = DetectAudioCapabilitiesAsync();
+    }
+
+    private async Task DetectAudioCapabilitiesAsync()
+    {
+        try
+        {
+            var capsTask = _pipeline.DetectAudiobookCapabilitiesAsync();
+            var gpuTask = PythonPipelineService.DetectGpuAsync();
+            await Task.WhenAll(capsTask, gpuTask);
+
+            IsModelDirSupported = capsTask.Result.SupportsModelDir;
+            var (hasGpu, gpuName) = gpuTask.Result;
+            _hasDetectedGpu = hasGpu;
+            HasDetectedGpuFlag = hasGpu;
+            _detectedGpuName = gpuName;
+            BasicGpuStatusText = hasGpu
+                ? $"⚡ Tự động dùng GPU tăng tốc ({gpuName})"
+                : "Không phát hiện GPU, sẽ chạy chậm hơn";
+            OnPropertyChanged(nameof(EffectiveAudioUseGpu));
+        }
+        catch (Exception ex)
+        {
+            LogSwallowed("DetectAudioCapabilitiesAsync", ex);
+        }
+    }
+
+    private void LoadAudioConfig()
+    {
+        _isLoadingAudioConfig = true;
+        try
+        {
+            var audio = ConfigService.Load().Audio ?? new AudioSettings();
+            AudioUseGpu = audio.UseGpu;
+            AudioBatchSize = audio.BatchSize > 0 ? audio.BatchSize : 32;
+            AudioTemperature = audio.Temperature;
+            AudioTopK = audio.TopK > 0 ? audio.TopK : 10;
+            AudioBitrate = string.IsNullOrWhiteSpace(audio.Bitrate) ? "128k" : audio.Bitrate;
+            AudioReadTitles = audio.ReadTitles;
+            AudioMergeChapters = audio.MergeChapters;
+            AudioForceRegenerate = audio.ForceRegenerate;
+            AudioMusicAuto = audio.MusicAuto;
+            AudioMusicVolume = audio.MusicVolume;
+            AudioAsrCheck = audio.AsrCheck;
+            AudioAsrCerMax = audio.AsrCerMax > 0 ? audio.AsrCerMax : 0.15;
+            AudioAsrRetries = audio.AsrRetries >= 0 ? audio.AsrRetries : 2;
+            AudioRefDenoise = string.IsNullOrWhiteSpace(audio.RefDenoise) ? "auto" : audio.RefDenoise;
+            AudioModelDir = audio.ModelDir ?? "";
+            AudioOutDir = audio.OutDir ?? "";
+            IsAudioAdvancedMode = audio.IsAdvancedMode;
+            AudioQualityPreset = string.IsNullOrWhiteSpace(audio.QualityPreset)
+                ? AudioQualityPresetHelper.DetectPreset(audio)
+                : AudioQualityPresetHelper.DetectPreset(audio) == AudioQualityPresetHelper.Custom
+                    ? AudioQualityPresetHelper.Custom
+                    : audio.QualityPreset;
+        }
+        catch (Exception ex)
+        {
+            LogSwallowed("LoadAudioConfig", ex, warn: true, AppendLog);
+        }
+        finally
+        {
+            _isLoadingAudioConfig = false;
+        }
+    }
+
+    private void SaveAudioConfigSafe()
+    {
+        if (_isLoadingAudioConfig) return;
+        try
+        {
+            var cfg = ConfigService.Load();
+            cfg.Audio = BuildCurrentAudioSettings();
+            ConfigService.Save(cfg);
+        }
+        catch (Exception ex)
+        {
+            LogSwallowed("SaveAudioConfigSafe", ex, warn: true, AppendLog);
+        }
     }
 
     private void OnAnyBookBusyChanged()
@@ -297,137 +445,192 @@ public partial class MainViewModel : ObservableObject
         }
     }
 
-    public async void LoadBooks()
+    public void LoadBooksSafe() => _ = LoadBooksAsync();
+
+    public async Task LoadBooksAsync()
     {
-        InputBooks.Clear();
-        OutputBooks.Clear();
+        if (!await _loadBooksSemaphore.WaitAsync(0))
+            return;
 
-        var booksDir = Path.Combine(_projectRoot, "output", "books");
-        var inputDir = Path.Combine(_projectRoot, "input");
-
-        // Run all file system I/O on a background thread to avoid freezing the UI
-        var (outputBooks, inputBooks) = await Task.Run(() =>
+        IsLoadingBooks = true;
+        try
         {
-            var outputs = new List<BookStatus>();
-            var inputs = new List<BookStatus>();
-
-            if (Directory.Exists(booksDir))
+            if (string.IsNullOrWhiteSpace(_projectRoot) || !Directory.Exists(_projectRoot))
             {
-                foreach (var d in Directory.GetDirectories(booksDir).OrderBy(x => x))
-                {
-                    var title = Path.GetFileName(d);
-                    outputs.Add(GetBookStatus(_projectRoot, d, title, "output"));
-                }
+                AppendLog(string.IsNullOrEmpty(ProjectHelper.LastFindError)
+                    ? "Chưa xác định được thư mục gốc dự án."
+                    : ProjectHelper.LastFindError, "error");
+                return;
             }
 
-            if (Directory.Exists(inputDir))
+            InputBooks.Clear();
+            OutputBooks.Clear();
+            OutputBookRows.Clear();
+            _progressScanner.Clear();
+            _warningService.Clear();
+
+            var activeVoice = _pipeline.GetActiveVoiceName();
+            if (!string.IsNullOrWhiteSpace(activeVoice))
+                ActiveVoiceName = activeVoice;
+
+            var booksDir = Path.Combine(_projectRoot, "output", "books");
+            var inputDir = Path.Combine(_projectRoot, "input");
+
+            // Run all file system I/O on a background thread to avoid freezing the UI
+            var (outputBooks, inputBooks) = await Task.Run(() =>
             {
-                foreach (var f in Directory.GetFiles(inputDir, "*", SearchOption.AllDirectories).OrderBy(x => x))
-                {
-                    var ext = Path.GetExtension(f).ToLower();
-                    if (ext is not (".pdf" or ".epub" or ".docx")) continue;
+                var outputs = new List<BookStatus>();
+                var inputs = new List<BookStatus>();
 
-                    var relDir = Path.GetRelativePath(inputDir, Path.GetDirectoryName(f) ?? inputDir);
-                    var category = relDir.Replace("\\", "/").Split('/')[0];
-                    if (string.IsNullOrEmpty(category) || category == ".") category = "chua-lam";
-
-                    var rawTitle = Path.GetFileNameWithoutExtension(f);
-                    var slug = SanitizeFileName(rawTitle);
-                    var candidateOutputDir = Path.Combine(_projectRoot, "output", "books", rawTitle);
-                    if (Directory.Exists(candidateOutputDir))
-                    {
-                        var metaPath = Path.Combine(candidateOutputDir, "metadata.json");
-                        if (File.Exists(metaPath))
-                        {
-                            try
-                            {
-                                using var doc = JsonDocument.Parse(File.ReadAllText(metaPath));
-                                if (doc.RootElement.TryGetProperty("slug", out var sp) && !string.IsNullOrEmpty(sp.GetString()))
-                                    slug = sp.GetString()!;
-                            }
-                            catch { }
-                        }
-                    }
-
-                    var book = new BookStatus
-                    {
-                        Slug = slug,
-                        Title = rawTitle,
-                        Source = "input",
-                        FilePath = f,
-                        FolderPath = Path.GetDirectoryName(f) ?? inputDir,
-                        InputCategory = category,
-                        EpubTitle = rawTitle
-                    };
-
-                    var chunksDir = Path.Combine(_projectRoot, "working", "chunks", slug);
-                    if (Directory.Exists(chunksDir))
-                    {
-                        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                        foreach (var chunkFile in Directory.GetFiles(chunksDir, "chunk-*.json").OrderBy(x => x))
-                        {
-                            try
-                            {
-                                using var doc = JsonDocument.Parse(File.ReadAllText(chunkFile));
-                                if (doc.RootElement.TryGetProperty("chapter", out var ch))
-                                {
-                                    var chName = ch.GetString();
-                                    if (!string.IsNullOrWhiteSpace(chName) && seen.Add(chName))
-                                        book.AvailableChapters.Add(chName);
-                                }
-                            }
-                            catch { }
-                        }
-                    }
-
-                    if (book.AvailableChapters.Count == 0)
-                    {
-                        book.AvailableChapters.Add("Chương 1 (Mặc định)");
-                        book.AvailableChapters.Add("Chương 2");
-                        book.AvailableChapters.Add("Chương 3");
-                        book.AvailableChapters.Add("Chương 4");
-                        book.AvailableChapters.Add("Chương 5");
-                    }
-                    inputs.Add(book);
-                }
-            }
-
-            return (outputs, inputs);
-        });
-
-        foreach (var book in outputBooks) OutputBooks.Add(book);
-        foreach (var book in inputBooks) InputBooks.Add(book);
-
-        // Cập nhật các chỉ số Dashboard Analytics
-        PendingBooksCount = InputBooks.Count(b => b.InputCategory == "chua-lam");
-        TranslatedBooksCount = OutputBooks.Count + InputBooks.Count(b => b.InputCategory == "da-dich" || b.InputCategory == "da-audio");
-        AudioBooksCount = OutputBooks.Count(b => b.Mp3Count > 0) + InputBooks.Count(b => b.InputCategory == "da-audio");
-        TotalBooksCount = InputBooks.Count + OutputBooks.Count;
-
-        // Ước tính tổng số từ đã dịch (background I/O)
-        TotalTranslatedWords = await Task.Run(() =>
-        {
-            long totalWords = 0;
-            try
-            {
                 if (Directory.Exists(booksDir))
                 {
-                    foreach (var d in Directory.GetDirectories(booksDir))
+                    foreach (var d in Directory.GetDirectories(booksDir).OrderBy(x => x))
                     {
-                        var viFile = Path.Combine(d, "final", "vi.md");
-                        if (File.Exists(viFile))
+                        var title = Path.GetFileName(d);
+                        var bs = GetBookStatus(_projectRoot, d, title, "output", activeVoice, AppendLog, _progressScanner);
+                        var warn = _warningService.Evaluate(_projectRoot, d, bs.Slug, bs.Mp3Count);
+                        bs.IsTextNewerThanAudio = warn.IsTextNewerThanAudio;
+                        bs.HasDuplicatePassages = warn.HasDuplicatePassages;
+                        bs.DuplicatePassageCount = warn.DuplicatePassageCount;
+                        bs.HasMetadataMismatch = warn.HasMetadataMismatch;
+                        outputs.Add(bs);
+                    }
+                }
+
+                if (Directory.Exists(inputDir))
+                {
+                    foreach (var f in Directory.GetFiles(inputDir, "*", SearchOption.AllDirectories).OrderBy(x => x))
+                    {
+                        var ext = Path.GetExtension(f).ToLower();
+                        if (ext is not (".pdf" or ".epub" or ".docx")) continue;
+
+                        var relDir = Path.GetRelativePath(inputDir, Path.GetDirectoryName(f) ?? inputDir);
+                        var category = relDir.Replace("\\", "/").Split('/')[0];
+                        if (string.IsNullOrEmpty(category) || category == ".") category = "chua-lam";
+
+                        // Mục 4: Tab Input chỉ liệt kê sách chưa dịch trong input/chua-lam/
+                        if (!BookDisplayHelper.IsInputTabCategory(category))
+                            continue;
+
+                        var rawTitle = Path.GetFileNameWithoutExtension(f);
+                        var slug = SanitizeFileName(rawTitle);
+                        var candidateOutputDir = Path.Combine(_projectRoot, "output", "books", rawTitle);
+                        if (Directory.Exists(candidateOutputDir))
                         {
-                            var info = new FileInfo(viFile);
-                            totalWords += info.Length / 5;
+                            var metaPath = Path.Combine(candidateOutputDir, "metadata.json");
+                            if (File.Exists(metaPath))
+                            {
+                                try
+                                {
+                                    using var doc = JsonDocument.Parse(File.ReadAllText(metaPath));
+                                    if (doc.RootElement.TryGetProperty("slug", out var sp) && !string.IsNullOrEmpty(sp.GetString()))
+                                        slug = sp.GetString()!;
+                                }
+                                catch (Exception ex)
+                                {
+                                    LogSwallowed($"LoadBooks.ReadMeta({rawTitle})", ex, warn: true, AppendLog);
+                                }
+                            }
+                        }
+
+                        var book = new BookStatus
+                        {
+                            Slug = slug,
+                            Title = rawTitle,
+                            Source = "input",
+                            FilePath = f,
+                            FolderPath = Path.GetDirectoryName(f) ?? inputDir,
+                            InputCategory = category,
+                            EpubTitle = rawTitle
+                        };
+
+                        var chunksDir = Path.Combine(_projectRoot, "working", "chunks", slug);
+                        if (Directory.Exists(chunksDir))
+                        {
+                            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                            foreach (var chunkFile in Directory.GetFiles(chunksDir, "chunk-*.json").OrderBy(x => x))
+                            {
+                                try
+                                {
+                                    using var doc = JsonDocument.Parse(File.ReadAllText(chunkFile));
+                                    if (doc.RootElement.TryGetProperty("chapter", out var ch))
+                                    {
+                                        var chName = ch.GetString();
+                                        if (!string.IsNullOrWhiteSpace(chName) && seen.Add(chName))
+                                            book.AvailableChapters.Add(chName);
+                                    }
+                                }
+                                catch (Exception ex)
+                                {
+                                    LogSwallowed($"LoadBooks.ReadChunk({Path.GetFileName(chunkFile)})", ex);
+                                }
+                            }
+                        }
+
+                        if (book.AvailableChapters.Count == 0)
+                        {
+                            book.AvailableChapters.Add("Chương 1 (Mặc định)");
+                            book.AvailableChapters.Add("Chương 2");
+                            book.AvailableChapters.Add("Chương 3");
+                            book.AvailableChapters.Add("Chương 4");
+                            book.AvailableChapters.Add("Chương 5");
+                        }
+                        inputs.Add(book);
+                    }
+                }
+
+                return (outputs, inputs);
+            });
+
+            foreach (var book in outputBooks) OutputBooks.Add(book);
+            RebuildOutputBookRows();
+            foreach (var book in inputBooks) InputBooks.Add(book);
+
+            // Cập nhật các chỉ số Dashboard Analytics (không cộng trùng input/da-audio với OutputBooks)
+            PendingBooksCount = InputBooks.Count;
+            TranslatedBooksCount = OutputBooks.Count(b => b.HasViMd || b.HasEpub);
+            AudioBooksCount = OutputBooks.Count(b => b.Mp3Count > 0);
+            TotalBooksCount = InputBooks.Count + OutputBooks.Count;
+            HasLoadedBooksOnce = true;
+
+            // Ước tính tổng số từ đã dịch (background I/O)
+            TotalTranslatedWords = await Task.Run(() =>
+            {
+                long totalWords = 0;
+                try
+                {
+                    if (Directory.Exists(booksDir))
+                    {
+                        foreach (var d in Directory.GetDirectories(booksDir))
+                        {
+                            var viFile = Path.Combine(d, "final", "vi.md");
+                            if (File.Exists(viFile))
+                            {
+                                var info = new FileInfo(viFile);
+                                totalWords += info.Length / 5;
+                            }
                         }
                     }
                 }
-            }
-            catch { }
-            return totalWords;
-        });
+                catch (Exception ex)
+                {
+                    LogSwallowed("LoadBooks.TotalWords", ex);
+                }
+                return totalWords;
+            });
 
-        AppendLog($"Đã tải {InputBooks.Count} input, {OutputBooks.Count} output (Chưa làm: {PendingBooksCount}, Đã dịch: {TranslatedBooksCount}, Có Audio: {AudioBooksCount})");
+            AppendLog($"Đã tải {InputBooks.Count} input, {OutputBooks.Count} output (Chưa làm: {PendingBooksCount}, Đã dịch: {TranslatedBooksCount}, Có Audio: {AudioBooksCount})");
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"[Lỗi tải danh sách sách] {ex.Message}", "error");
+            ShowSnackbarSafe($"Lỗi tải danh sách sách: {ex.Message}", isError: true);
+        }
+        finally
+        {
+            IsLoadingBooks = false;
+            _loadBooksSemaphore.Release();
+        }
     }
 
     [RelayCommand]
@@ -442,11 +645,14 @@ public partial class MainViewModel : ObservableObject
             Clipboard.SetText(p);
             AppendLog($"📋 Đã sao chép đường dẫn: {p}");
         }
-        catch { }
+        catch (Exception ex)
+        {
+            LogSwallowed("CopyBookPath", ex, warn: true, AppendLog);
+        }
     }
 
     [RelayCommand]
-    private void CleanBookCache(BookStatus? book)
+    private async Task CleanBookCacheAsync(BookStatus? book)
     {
         if (book == null || string.IsNullOrWhiteSpace(book.Slug)) return;
         var app = Application.Current;
@@ -496,7 +702,7 @@ public partial class MainViewModel : ObservableObject
                     mw.ShowSnackbar(msg, isError: false);
             });
 
-            LoadBooks();
+            await LoadBooksAsync();
         }
         catch (Exception ex)
         {
@@ -537,7 +743,7 @@ public partial class MainViewModel : ObservableObject
                         if ((attrs & FileAttributes.ReadOnly) != 0)
                             File.SetAttributes(f, attrs & ~FileAttributes.ReadOnly);
                     }
-                    catch (Exception) { }
+                    catch (Exception ex) { LogSwallowed("DeleteDirectorySafe.ClearFileReadOnly", ex); }
 
                     File.Delete(f);
                     deleted++;
@@ -566,23 +772,23 @@ public partial class MainViewModel : ObservableObject
                         if ((attrs & FileAttributes.ReadOnly) != 0)
                             File.SetAttributes(d, attrs & ~FileAttributes.ReadOnly);
                     }
-                    catch (Exception) { }
+                    catch (Exception ex) { LogSwallowed("DeleteDirectorySafe.ClearDirReadOnly", ex); }
 
                     Directory.Delete(d, false);
                     removedAny = true;
                 }
-                catch (Exception) { /* còn file bên trong hoặc bị khóa — vòng sau thử lại */ }
+                catch (Exception ex) { LogSwallowed("DeleteDirectorySafe.DeleteSubDir", ex); }
             }
             if (!removedAny) break;
         }
 
         // Cuối cùng xóa thư mục gốc
-        try { Directory.Delete(dir, false); } catch (Exception) { }
+        try { Directory.Delete(dir, false); } catch (Exception ex) { LogSwallowed("DeleteDirectorySafe.DeleteRoot", ex); }
         return deleted;
     }
 
     [RelayCommand]
-    private void DeleteBook(BookStatus? book)
+    private async Task DeleteBookAsync(BookStatus? book)
     {
         if (book == null) return;
         var app = Application.Current;
@@ -685,7 +891,7 @@ public partial class MainViewModel : ObservableObject
                 });
             }
 
-            LoadBooks();
+            await LoadBooksAsync();
         }
         catch (Exception ex)
         {
@@ -703,128 +909,13 @@ public partial class MainViewModel : ObservableObject
     private void PreviewTranslated(BookStatus? book)
     {
         if (book == null) return;
-        var app = Application.Current;
-        if (app == null) return;
-
-        // Tìm file .md phù hợp nhất để mở preview:
-        // 1. final/vi.md hoặc final/tamngu.md
-        // 2. working/qa/<slug>/vi_only.md
-        // 3. working/extracted/<slug>/raw.md
-        // 4. output/samples/<slug>_preview.md
-        // 5. file preview mẫu gần nhất
-        string mdPath = "";
-        var possibleDirs = new List<string>
-        {
-            Path.Combine(_projectRoot, "output", "books", book.Title, "final"),
-            Path.Combine(_projectRoot, "output", "books", book.Slug, "final"),
-            Path.Combine(_projectRoot, "output", "books", Path.GetFileNameWithoutExtension(book.FilePath ?? ""), "final")
-        };
-
-        foreach (var dir in possibleDirs)
-        {
-            if (string.IsNullOrWhiteSpace(dir)) continue;
-            var viMd = Path.Combine(dir, "vi.md");
-            var tamnguMd = Path.Combine(dir, "tamngu.md");
-            if (File.Exists(viMd)) { mdPath = viMd; break; }
-            if (File.Exists(tamnguMd)) { mdPath = tamnguMd; break; }
-        }
-
-        if (string.IsNullOrEmpty(mdPath))
-        {
-            var qaViMd = Path.Combine(_projectRoot, "working", "qa", book.Slug, "vi_only.md");
-            var rawMd = Path.Combine(_projectRoot, "working", "extracted", book.Slug, "raw.md");
-            var samplePreviewMd = Path.Combine(_projectRoot, "output", "samples", $"{book.Slug}_preview.md");
-
-            if (File.Exists(qaViMd)) mdPath = qaViMd;
-            else if (File.Exists(samplePreviewMd)) mdPath = samplePreviewMd;
-            else if (File.Exists(rawMd)) mdPath = rawMd;
-        }
-
-        // Tìm dữ liệu source/pinyin từ progress chunks để hỗ trợ Split-View và Tam ngữ
-        string srcText = "";
-        string pinyinText = "";
-        var progressDir = Path.Combine(_projectRoot, "working", "progress", book.Slug);
-        if (Directory.Exists(progressDir))
-        {
-            try
-            {
-                var pFiles = Directory.GetFiles(progressDir, "chunk_*.json").OrderBy(x => x).ToList();
-                var sList = new List<string>();
-                var pList = new List<string>();
-                var vList = new List<string>();
-                foreach (var pf in pFiles)
-                {
-                    using var doc = JsonDocument.Parse(File.ReadAllText(pf));
-                    if (doc.RootElement.TryGetProperty("original_text", out var ot) && !string.IsNullOrEmpty(ot.GetString()))
-                        sList.Add(ot.GetString()!);
-                    else if (doc.RootElement.TryGetProperty("source_text", out var st) && !string.IsNullOrEmpty(st.GetString()))
-                        sList.Add(st.GetString()!);
-
-                    if (doc.RootElement.TryGetProperty("pinyin_text", out var pt) && !string.IsNullOrEmpty(pt.GetString()))
-                        pList.Add(pt.GetString()!);
-
-                    if (doc.RootElement.TryGetProperty("translated_text", out var tt) && !string.IsNullOrEmpty(tt.GetString()))
-                        vList.Add(tt.GetString()!);
-                }
-                srcText = string.Join("\n\n", sList);
-                pinyinText = string.Join("\n\n", pList);
-
-                // Nếu chưa có file .md gộp sẵn thì tự tạo file tạm từ các chunk đã dịch
-                if (string.IsNullOrEmpty(mdPath) && vList.Count > 0)
-                {
-                    var tempDir = Path.Combine(_projectRoot, "working", "qa", book.Slug);
-                    Directory.CreateDirectory(tempDir);
-                    mdPath = Path.Combine(tempDir, "preview_combined.md");
-                    File.WriteAllText(mdPath, string.Join("\n\n", vList), new System.Text.UTF8Encoding(false));
-                }
-            }
-            catch { }
-        }
-
-        // Nếu sách chưa dịch chunk nào nhưng có file gốc EPUB/raw.md, mở raw.md hoặc thông báo rõ ràng
-        if (string.IsNullOrEmpty(mdPath) || !File.Exists(mdPath))
-        {
-            var rawExtract = Path.Combine(_projectRoot, "working", "extracted", book.Slug, "raw.md");
-            if (File.Exists(rawExtract))
-            {
-                mdPath = rawExtract;
-            }
-        }
-
-        if (string.IsNullOrEmpty(mdPath) || !File.Exists(mdPath))
-        {
-            var msg = $"Chưa có bản dịch cho cuốn '{book.DisplayTitle}'. Hãy bấm 'Dịch test' hoặc 'Dịch Toàn bộ' trước.";
-            AppendLog($"[Thông báo] {msg}", "warning");
-            app.Dispatcher.Invoke(() =>
-            {
-                if (app.MainWindow is MainWindow mw)
-                    mw.ShowSnackbar(msg, isError: true);
-            });
-            return;
-        }
-
-        app.Dispatcher.InvokeAsync(() =>
-        {
-            try
-            {
-                var window = new MdPreviewWindow(mdPath, book.DisplayTitle, book.Slug);
-                if (app.MainWindow != null) window.Owner = app.MainWindow;
-                if (!string.IsNullOrEmpty(srcText))
-                    window.SetSourceContent(srcText, pinyinText);
-                window.Show();
-                AppendLog($"👁️ Đang mở Trình đọc E-Reader cho cuốn: {book.DisplayTitle}");
-            }
-            catch (Exception ex)
-            {
-                AppendLog($"[Lỗi] Mở Trình đọc: {ex.Message}", "error");
-            }
-        });
+        OpenMdPreviewForBook(book, autoStartAudio: false);
     }
 
     [RelayCommand]
-    private void RefreshBooks()
+    private async Task RefreshBooksAsync()
     {
-        LoadBooks();
+        await LoadBooksAsync();
     }
 
     /// <summary>Mở EpubPreviewWindow đọc nội dung file gốc của sách Input (EPUB native hoặc chuyển đổi qua Calibre).</summary>
@@ -1273,12 +1364,12 @@ public partial class MainViewModel : ObservableObject
                                 origText = ot.GetString()!;
                             }
                         }
-                        catch { }
+                        catch (Exception ex) { LogSwallowed("SampleTranslate.ReadSkeleton1", ex); }
                     }
 
                     targetChunks.Add((chunkId, origText, chapter, origText, "", isTrilingual));
                 }
-                catch { }
+                catch (Exception ex) { LogSwallowed("SampleTranslate.ReadChunk1", ex); }
             }
 
             // Nếu chương không khớp tên cụ thể (hoặc sách chỉ có 1 file), lấy 1-2 chunk đầu tiên làm mẫu
@@ -1308,12 +1399,12 @@ public partial class MainViewModel : ObservableObject
                                     origText = ot.GetString()!;
                                 }
                             }
-                            catch { }
+                            catch (Exception ex) { LogSwallowed("SampleTranslate.ReadSkeleton2", ex); }
                         }
 
                         targetChunks.Add((chunkId, origText, chapter, origText, "", isTrilingual));
                     }
-                    catch { }
+                    catch (Exception ex) { LogSwallowed("SampleTranslate.ReadChunk2", ex); }
                 }
             }
 
@@ -1474,7 +1565,7 @@ public partial class MainViewModel : ObservableObject
                 if (doc.RootElement.TryGetProperty("pinyin_text", out var pin))
                     map[cid] = pin.GetString() ?? "";
             }
-            catch { }
+            catch (Exception ex) { LogSwallowed("TryLoadPinyinForSample", ex); }
         }
         return map;
     }
@@ -1560,25 +1651,34 @@ public partial class MainViewModel : ObservableObject
         _currentCts = new CancellationTokenSource();
         var ct = _currentCts.Token;
 
+        var useGpu = EffectiveAudioUseGpu;
+        var voice = EffectiveAudioVoice;
         AppendLog($"🚀 BẮT ĐẦU TẠO AUDIO TOÀN BỘ SÁCH: {book.DisplayTitle} ({book.Slug})");
-        AppendLog($"  Cấu hình: GPU={AudioUseGpu}, batch={AudioBatchSize}, Nhạc nền AI={AudioMusicAuto} (vol={AudioMusicVolume:0.00}), bitrate={AudioBitrate}, force=TRUE");
+        AppendLog($"  Cấu hình: GPU={useGpu}, voice={voice}, batch={AudioBatchSize}, Nhạc nền AI={AudioMusicAuto} (vol={AudioMusicVolume:0.00}), bitrate={AudioBitrate}, denoise={AudioRefDenoise}, ASR={AudioAsrCheck}, force=TRUE");
         try
         {
             var ok = await _pipeline.RunAudiobookAsync(
                 book.Slug,
-                AudioTemperature.ToString("0.0"),
-                AudioTopK.ToString(),
+                AudioTemperature.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture),
+                AudioTopK.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 AudioBitrate,
                 AudioReadTitles,
                 AudioMergeChapters,
                 force: true,
                 book.ChapterInput,
-                AudioUseGpu,
+                useGpu,
                 AudioBatchSize,
                 AudioMusicAuto,
                 AudioMusicVolume,
                 isSample: false,
                 sampleChars: 400,
+                asrCheck: AudioAsrCheck,
+                asrCerMax: AudioAsrCerMax,
+                asrRetries: AudioAsrRetries,
+                refDenoise: AudioRefDenoise,
+                modelDir: IsModelDirSupported ? AudioModelDir : null,
+                outDir: AudioOutDir,
+                voice: voice,
                 ct: ct);
             if (ok)
             {
@@ -1620,33 +1720,42 @@ public partial class MainViewModel : ObservableObject
         }
 
         book.IsBusy = true;
-        book.BusyStatusText = "Đang rà soát Audio...";
+        book.BusyStatusText = "Đang tạo bù chương thiếu...";
         book.BusyProgressPercent = 5;
-        book.BusyDetailText = "Rà soát MP3 các chương và nạp model...";
+        book.BusyDetailText = "Kiểm tra MP3 các chương còn thiếu và nạp model...";
         IsVoiceBusy = true;
-        BusyMessage = $"Đang sửa/tạo audio: {book.Slug}...";
+        BusyMessage = $"Đang tạo tiếp audio thiếu: {book.Slug}...";
         _currentCts = new CancellationTokenSource();
         var ct = _currentCts.Token;
 
-        AppendLog($"🔧 BẮT ĐẦU SỬA CHỮA & RÀ SOÁT AUDIOBOOK: {book.DisplayTitle} ({book.Slug})");
-        AppendLog($"  Chế độ thông minh: Chỉ tạo các chương còn thiếu/lỗi, giữ nguyên các chương MP3 chuẩn.");
+        var useGpu = EffectiveAudioUseGpu;
+        var voice = EffectiveAudioVoice;
+        AppendLog($"🔧 BẮT ĐẦU TẠO TIẾP CHƯƠNG AUDIO THIẾU: {book.DisplayTitle} ({book.Slug})");
+        AppendLog($"  Chế độ tạo bù: Chỉ tạo các chương còn thiếu, giữ nguyên các file MP3 đã có (voice={voice}, GPU={useGpu}).");
         try
         {
             var ok = await _pipeline.RunAudiobookAsync(
                 book.Slug,
-                AudioTemperature.ToString("0.0"),
-                AudioTopK.ToString(),
+                AudioTemperature.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture),
+                AudioTopK.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 AudioBitrate,
                 AudioReadTitles,
                 AudioMergeChapters,
                 AudioForceRegenerate,
                 book.ChapterInput,
-                AudioUseGpu,
+                useGpu,
                 AudioBatchSize,
                 AudioMusicAuto,
                 AudioMusicVolume,
                 isSample: false,
                 sampleChars: 400,
+                asrCheck: AudioAsrCheck,
+                asrCerMax: AudioAsrCerMax,
+                asrRetries: AudioAsrRetries,
+                refDenoise: AudioRefDenoise,
+                modelDir: IsModelDirSupported ? AudioModelDir : null,
+                outDir: AudioOutDir,
+                voice: voice,
                 ct: ct);
             if (ok)
             {
@@ -1696,24 +1805,33 @@ public partial class MainViewModel : ObservableObject
         _currentCts = new CancellationTokenSource();
         var ct = _currentCts.Token;
 
-        AppendLog($"Bắt đầu tạo audio mẫu (~30s test): {book.Slug} (GPU={AudioUseGpu}, music={AudioMusicAuto})");
+        var useGpu = EffectiveAudioUseGpu;
+        var voice = EffectiveAudioVoice;
+        AppendLog($"Bắt đầu tạo audio mẫu (~30s test): {book.Slug} (voice={voice}, GPU={useGpu}, music={AudioMusicAuto}, denoise={AudioRefDenoise})");
         try
         {
             var ok = await _pipeline.RunAudiobookAsync(
                 book.Slug,
-                AudioTemperature.ToString("0.0"),
-                AudioTopK.ToString(),
+                AudioTemperature.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture),
+                AudioTopK.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 AudioBitrate,
                 AudioReadTitles,
                 false,
                 true,
                 "",
-                AudioUseGpu,
+                useGpu,
                 AudioBatchSize,
                 AudioMusicAuto,
                 AudioMusicVolume,
                 isSample: true,
                 sampleChars: 400,
+                asrCheck: AudioAsrCheck,
+                asrCerMax: AudioAsrCerMax,
+                asrRetries: AudioAsrRetries,
+                refDenoise: AudioRefDenoise,
+                modelDir: IsModelDirSupported ? AudioModelDir : null,
+                outDir: null,
+                voice: voice,
                 ct: ct);
 
             if (ok)
@@ -1782,71 +1900,82 @@ public partial class MainViewModel : ObservableObject
         }
     }
 
-    private async void RefreshBookProgress()
+    private async Task RefreshBookProgressAsync()
     {
-        var outputBooksList = OutputBooks.ToList();
-        var root = _projectRoot;
-        if (string.IsNullOrEmpty(root)) return;
+        if (Interlocked.CompareExchange(ref _isRefreshingProgress, 1, 0) != 0)
+            return;
 
-        // Run heavy Disk I/O on background thread to prevent UI freezing/lagging
-        var updates = await Task.Run(() =>
+        try
         {
-            var results = new List<(BookStatus book, int progress)>();
-            foreach (var book in outputBooksList)
-            {
-                var progressDir = Path.Combine(root, "working", "progress", book.Slug);
-                if (!Directory.Exists(progressDir)) continue;
+            var outputBooksList = OutputBooks.ToList();
+            var root = _projectRoot;
+            if (string.IsNullOrEmpty(root) || outputBooksList.Count == 0) return;
 
-                var translated = 0;
-                try
+            // A2: Quét cache từng file (mtime + size) để phát hiện ghi đè file skeleton tại chỗ trên NTFS
+            var updates = await Task.Run(() =>
+            {
+                var results = new List<(BookStatus book, int progress, BookWarningSnapshot warning)>();
+                foreach (var book in outputBooksList)
                 {
-                    foreach (var f in Directory.GetFiles(progressDir, "chunk_*.json"))
+                    var progressDir = Path.Combine(root, "working", "progress", book.Slug);
+                    int translated = Directory.Exists(progressDir)
+                        ? _progressScanner.CountTranslatedChunks(book.Slug, progressDir)
+                        : book.ProgressCount;
+
+                    var bookDir = !string.IsNullOrEmpty(book.FolderPath)
+                        ? book.FolderPath
+                        : Path.Combine(root, "output", "books", book.Title);
+                    var warn = _warningService.Evaluate(root, bookDir, book.Slug, book.Mp3Count);
+
+                    if (translated != book.ProgressCount
+                        || warn.IsTextNewerThanAudio != book.IsTextNewerThanAudio
+                        || warn.HasDuplicatePassages != book.HasDuplicatePassages
+                        || warn.DuplicatePassageCount != book.DuplicatePassageCount
+                        || warn.HasMetadataMismatch != book.HasMetadataMismatch)
                     {
-                        try
-                        {
-                            using var doc = JsonDocument.Parse(File.ReadAllText(f));
-                            if (doc.RootElement.TryGetProperty("translated_text", out var t)
-                                && !string.IsNullOrWhiteSpace(t.GetString()))
-                                translated++;
-                        }
-                        catch { }
+                        results.Add((book, translated, warn));
                     }
                 }
-                catch { }
+                return results;
+            });
 
-                if (translated != book.ProgressCount)
-                {
-                    results.Add((book, translated));
-                }
-            }
-            return results;
-        });
-
-        foreach (var (book, progress) in updates)
-        {
-            book.ProgressCount = progress;
-        }
-
-        // Check if any output book has a QA report
-        if (!HasQaReport)
-        {
-            foreach (var book in outputBooksList)
+            foreach (var (book, progress, warn) in updates)
             {
-                var reportPath = Path.Combine(root, "working", "qa", $"{book.Slug}_report.md");
-                if (File.Exists(reportPath))
+                book.ProgressCount = progress;
+                book.IsTextNewerThanAudio = warn.IsTextNewerThanAudio;
+                book.HasDuplicatePassages = warn.HasDuplicatePassages;
+                book.DuplicatePassageCount = warn.DuplicatePassageCount;
+                book.HasMetadataMismatch = warn.HasMetadataMismatch;
+            }
+
+            // Check if any output book has a QA report
+            if (!HasQaReport)
+            {
+                foreach (var book in outputBooksList)
                 {
-                    HasQaReport = true;
-                    QaReport = File.ReadAllText(reportPath);
-                    break;
+                    var reportPath = Path.Combine(root, "working", "qa", $"{book.Slug}_report.md");
+                    if (File.Exists(reportPath))
+                    {
+                        HasQaReport = true;
+                        QaReport = await File.ReadAllTextAsync(reportPath);
+                        break;
+                    }
                 }
             }
+        }
+        catch (Exception ex)
+        {
+            LogSwallowed("RefreshBookProgressAsync", ex);
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _isRefreshingProgress, 0);
         }
     }
 
     public void AppendLog(string msg, string level = "info")
     {
         var time = DateTime.Now.ToString("HH:mm:ss");
-        // ANSI-style color markers for parsing in RichTextBox later
         var colorTag = level switch
         {
             "error" => "[ERR]",
@@ -1854,23 +1983,129 @@ public partial class MainViewModel : ObservableObject
             _ => "[INFO]"
         };
         string line = $"[{time}] {colorTag} {msg}";
-        LogText += line + "\n";
+        _pendingLogs.Enqueue(new LogEntry(line, level));
+    }
 
-        if (LogText.Length > 80_000)
+    /// <summary>Gom lô dòng log &amp; tiến độ audio mỗi 100ms để không làm treo UI khi stdout đổ ồ ạt (B1).</summary>
+    public void FlushPendingLogs()
+    {
+        if (!_pendingLogs.IsEmpty)
         {
-            var lines = LogText.Split('\n');
-            if (lines.Length > MaxLogLines)
+            var batch = new List<LogEntry>();
+            var sb = new StringBuilder();
+            while (batch.Count < 800 && _pendingLogs.TryDequeue(out var entry))
             {
-                LogText = string.Join("\n", lines[^MaxLogLines..]);
+                batch.Add(entry);
+                sb.AppendLine(entry.Text);
+            }
+
+            if (batch.Count > 0)
+            {
+                var nextLog = LogText + sb.ToString();
+                if (nextLog.Length > 80_000)
+                {
+                    var lines = nextLog.Split('\n');
+                    if (lines.Length > MaxLogLines)
+                    {
+                        nextLog = string.Join("\n", lines[^MaxLogLines..]);
+                    }
+                }
+                LogText = nextLog;
+
+                LogBatchAdded?.Invoke(batch);
+                if (LogEntryAdded != null)
+                {
+                    foreach (var item in batch)
+                        LogEntryAdded.Invoke(item);
+                }
             }
         }
 
-        LogEntryAdded?.Invoke(new LogEntry(line, level));
+        if (!_pendingAudioUpdates.IsEmpty)
+        {
+            var activeAudioBook = OutputBooks.FirstOrDefault(b => b.IsBusy);
+            while (_pendingAudioUpdates.TryDequeue(out var parsed))
+            {
+                if (activeAudioBook != null)
+                    ApplyAudioLogUpdate(activeAudioBook, parsed);
+            }
+        }
+    }
+
+    private void ApplyAudioLogUpdate(BookStatus activeAudioBook, AudioLogParseResult parsed)
+    {
+        try
+        {
+            if (parsed.ChaptersTotal.HasValue && parsed.ChaptersTotal.Value > 0)
+                activeAudioBook.AudioTotal = parsed.ChaptersTotal.Value;
+
+            if (parsed.ChaptersDone.HasValue)
+            {
+                activeAudioBook.AudioDone = parsed.ChaptersDone.Value;
+                if (activeAudioBook.AudioTotal > 0)
+                {
+                    activeAudioBook.BusyProgressPercent = Math.Clamp(
+                        (double)parsed.ChaptersDone.Value / activeAudioBook.AudioTotal * 100, 0, 100);
+                }
+            }
+
+            if (parsed.ChapterNumber.HasValue)
+            {
+                int chCur = parsed.ChapterNumber.Value;
+                activeAudioBook.AudioDone = chCur;
+                int chTot = activeAudioBook.AudioTotal;
+                activeAudioBook.BusyStatusText = chTot > 0
+                    ? $"Đang tạo Audio: Chương {chCur}/{chTot}"
+                    : $"Đang tạo Audio: Chương {chCur}";
+                if (!string.IsNullOrWhiteSpace(parsed.ChapterTitle))
+                    activeAudioBook.BusyDetailText = parsed.ChapterTitle;
+
+                if (chTot > 0)
+                {
+                    activeAudioBook.BusyProgressPercent = Math.Clamp(((double)(chCur - 1) / chTot) * 100, 0, 100);
+                }
+            }
+
+            if (parsed.ChunkCurrent.HasValue && parsed.ChunkTotal.HasValue)
+            {
+                int ckCur = parsed.ChunkCurrent.Value;
+                int ckTot = parsed.ChunkTotal.Value;
+                if (parsed.IsAsrSuspect)
+                    activeAudioBook.BusyDetailText = $"🔎 ASR nghi vấn chunk {ckCur}/{ckTot}, đang thử lại...";
+                else if (parsed.IsBatch)
+                    activeAudioBook.BusyDetailText = $"[Batch] chunk {ckCur}/{ckTot}...";
+                else
+                    activeAudioBook.BusyDetailText = $"Đang đọc chunk {ckCur}/{ckTot}...";
+
+                if (activeAudioBook.AudioTotal > 0 && ckTot > 0)
+                {
+                    double baseP = ((double)(Math.Max(1, activeAudioBook.AudioDone) - 1) / activeAudioBook.AudioTotal) * 100;
+                    double stepP = (1.0 / activeAudioBook.AudioTotal) * ((double)ckCur / ckTot) * 100;
+                    activeAudioBook.BusyProgressPercent = Math.Clamp(baseP + stepP, 0, 99);
+                }
+                else if (parsed.ChunkPercent.HasValue)
+                {
+                    activeAudioBook.BusyProgressPercent = Math.Clamp(parsed.ChunkPercent.Value, 0, 99);
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(parsed.Rtf))
+            {
+                activeAudioBook.BusyDetailText = $"Tốc độ GPU RTX: RTF {parsed.Rtf}";
+                if (AudioUseGpu)
+                    GpuPerformanceText = $"RTF {parsed.Rtf} (GPU)";
+            }
+        }
+        catch (Exception ex)
+        {
+            LogSwallowed("ApplyAudioLogUpdate", ex);
+        }
     }
 
     /// <summary>Clears the on-screen log and notifies the UI to drop colored entries.</summary>
     public void ClearLog()
     {
+        while (_pendingLogs.TryDequeue(out _)) { }
         LogText = "";
         LogCleared?.Invoke();
     }
@@ -1883,13 +2118,19 @@ public partial class MainViewModel : ObservableObject
             : Path.Combine(_projectRoot, "output", "books", book.Title);
         if (!Directory.Exists(bookDir))
             bookDir = Path.Combine(_projectRoot, "output", "books", book.Slug);
-        var updated = GetBookStatus(_projectRoot, bookDir, Path.GetFileName(bookDir), book.Source);
+        var updated = GetBookStatus(_projectRoot, bookDir, Path.GetFileName(bookDir), book.Source, ActiveVoiceName, AppendLog, _progressScanner);
         book.HasViMd = updated.HasViMd;
         book.HasEpub = updated.HasEpub;
         book.Mp3Count = updated.Mp3Count;
         book.TotalChapters = updated.TotalChapters;
         book.ProgressCount = updated.ProgressCount;
         book.TotalChunks = updated.TotalChunks;
+        book.AudioVoice = updated.AudioVoice;
+        var warn = _warningService.Evaluate(_projectRoot, bookDir, book.Slug, book.Mp3Count);
+        book.IsTextNewerThanAudio = warn.IsTextNewerThanAudio;
+        book.HasDuplicatePassages = warn.HasDuplicatePassages;
+        book.DuplicatePassageCount = warn.DuplicatePassageCount;
+        book.HasMetadataMismatch = warn.HasMetadataMismatch;
     }
 
     private static bool ContainsChinese(string text)
@@ -2031,15 +2272,19 @@ public partial class MainViewModel : ObservableObject
         {
             try
             {
-                var meta = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(metaPath));
-                if (meta != null && meta.TryGetValue("source_file", out var src) && !string.IsNullOrEmpty(src))
+                using var doc = JsonDocument.Parse(File.ReadAllText(metaPath));
+                if (doc.RootElement.TryGetProperty("source_file", out var srcProp) && srcProp.ValueKind == JsonValueKind.String)
                 {
-                    var epubName = Path.GetFileNameWithoutExtension(src) + ".epub";
-                    var named = Path.Combine(bookDir, epubName);
-                    if (File.Exists(named)) return named;
+                    var src = srcProp.GetString();
+                    if (!string.IsNullOrEmpty(src))
+                    {
+                        var epubName = Path.GetFileNameWithoutExtension(src) + ".epub";
+                        var named = Path.Combine(bookDir, epubName);
+                        if (File.Exists(named)) return named;
+                    }
                 }
             }
-            catch { /* fallback tiếp */ }
+            catch (Exception ex) { LogSwallowed($"FindPreviewEpub({Path.GetFileName(bookDir)})", ex); }
         }
 
         var trilingual = Path.Combine(bookDir, "trilingual.epub");
@@ -2056,20 +2301,24 @@ public partial class MainViewModel : ObservableObject
         return anyEpub;
     }
 
-    private static BookStatus GetBookStatus(string projectRoot, string bookDir, string displayTitle, string source)
+    private static BookStatus GetBookStatus(string projectRoot, string bookDir, string displayTitle, string source,
+        string activeVoiceName = "", Action<string, string>? uiLog = null, BookProgressScanner? progressScanner = null)
     {
         // slug gốc: từ metadata.json (thư mục đặt tên theo tên sách gốc)
         var slug = displayTitle;
+        var voiceFromMeta = "";
         var metaPath = Path.Combine(bookDir, "metadata.json");
         if (File.Exists(metaPath))
         {
             try
             {
-                var meta = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(metaPath));
-                if (meta != null && meta.TryGetValue("slug", out var s) && !string.IsNullOrEmpty(s))
-                    slug = s;
+                using var doc = JsonDocument.Parse(File.ReadAllText(metaPath));
+                if (doc.RootElement.TryGetProperty("slug", out var s) && s.ValueKind == JsonValueKind.String && !string.IsNullOrEmpty(s.GetString()))
+                    slug = s.GetString()!;
+                if (doc.RootElement.TryGetProperty("voice", out var vp) && vp.ValueKind == JsonValueKind.String)
+                    voiceFromMeta = vp.GetString()?.Trim() ?? "";
             }
-            catch { /* fallback tên thư mục */ }
+            catch (Exception ex) { LogSwallowed($"GetBookStatus.ReadMeta({displayTitle})", ex, warn: true, uiLog); }
         }
 
         var viMd = Path.Combine(bookDir, "final", "vi.md");
@@ -2079,9 +2328,15 @@ public partial class MainViewModel : ObservableObject
         var mp3Count = Directory.Exists(audiobookDir)
             ? Directory.GetFiles(audiobookDir, "ch*.mp3").Length : 0;
 
+        // Xác định giọng đọc đã dùng cho sách (ưu tiên sidecar chXX.chunks.json -> progress_audio -> metadata -> active)
+        var audioVoice = ResolveBookVoice(projectRoot, audiobookDir, slug, voiceFromMeta, activeVoiceName);
+
         var progressDir = Path.Combine(projectRoot, "working", "progress", slug);
         var progressCount = Directory.Exists(progressDir)
-            ? Directory.GetFiles(progressDir, "chunk_*.json").Length : 0;
+            ? (progressScanner != null
+                ? progressScanner.CountTranslatedChunks(slug, progressDir)
+                : Directory.GetFiles(progressDir, "chunk_*.json").Length)
+            : 0;
 
         var chunksDir = Path.Combine(projectRoot, "working", "chunks", slug);
         var totalChunks = Directory.Exists(chunksDir)
@@ -2091,7 +2346,7 @@ public partial class MainViewModel : ObservableObject
         if (File.Exists(viMd))
         {
             var content = File.ReadAllText(viMd);
-            totalChapters = Regex.Matches(content, @"^# ", RegexOptions.Multiline).Count;
+            totalChapters = ReaderAudioHelper.CountExpectedAudioChapters(content);
         }
 
         var cover = FindCoverImage(bookDir);
@@ -2111,7 +2366,55 @@ public partial class MainViewModel : ObservableObject
             CoverPath = cover,
             AudioDone = mp3Count,
             AudioTotal = totalChapters,
+            AudioVoice = audioVoice
         };
+    }
+
+    private static string ResolveBookVoice(string projectRoot, string audiobookDir, string slug, string voiceFromMeta, string activeVoiceName)
+    {
+        if (!string.IsNullOrWhiteSpace(voiceFromMeta) && !string.Equals(voiceFromMeta, "active.wav", StringComparison.OrdinalIgnoreCase))
+            return voiceFromMeta;
+
+        // Đọc sidecar mới nhất nếu có
+        if (Directory.Exists(audiobookDir))
+        {
+            var sidecar = Directory.EnumerateFiles(audiobookDir, "ch*.chunks.json").OrderByDescending(x => x).FirstOrDefault();
+            if (!string.IsNullOrEmpty(sidecar))
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(File.ReadAllText(sidecar));
+                    if (doc.RootElement.TryGetProperty("voice", out var v) && v.ValueKind == JsonValueKind.String)
+                    {
+                        var vn = v.GetString()?.Trim() ?? "";
+                        if (!string.IsNullOrEmpty(vn) && !string.Equals(vn, "active.wav", StringComparison.OrdinalIgnoreCase))
+                            return vn;
+                    }
+                }
+                catch (Exception ex) { LogSwallowed($"ResolveBookVoice.Sidecar({slug})", ex); }
+            }
+        }
+
+        // Đọc progress_audio/<slug>.json
+        var progAudioJson = Path.Combine(projectRoot, "working", "progress_audio", $"{slug}.json");
+        if (File.Exists(progAudioJson))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllText(progAudioJson));
+                if (doc.RootElement.TryGetProperty("audio_metadata", out var am)
+                    && am.TryGetProperty("voice", out var v)
+                    && v.ValueKind == JsonValueKind.String)
+                {
+                    var vn = v.GetString()?.Trim() ?? "";
+                    if (!string.IsNullOrEmpty(vn) && !string.Equals(vn, "active.wav", StringComparison.OrdinalIgnoreCase))
+                        return vn;
+                }
+            }
+            catch (Exception ex) { LogSwallowed($"ResolveBookVoice.ProgressAudio({slug})", ex); }
+        }
+
+        return string.IsNullOrWhiteSpace(activeVoiceName) ? "chưa đặt" : activeVoiceName;
     }
 
     /// <summary>
@@ -2149,7 +2452,7 @@ public partial class MainViewModel : ObservableObject
             var providerConfig = ConfigService.GetProvider(config.ActiveProvider);
             IsApiOk = !string.IsNullOrEmpty(providerConfig?.ApiKey);
         }
-        catch { }
+        catch (Exception ex) { LogSwallowed("LoadApiStatus", ex, warn: true, AppendLog); }
     }
 
     private void LoadApiConfigForSelectedProvider()
@@ -2184,7 +2487,7 @@ public partial class MainViewModel : ObservableObject
             if (string.IsNullOrWhiteSpace(ModelInput) && AvailableModels.Count > 0)
                 ModelInput = AvailableModels[0];
         }
-        catch { }
+        catch (Exception ex) { LogSwallowed("LoadApiConfigForSelectedProvider", ex, warn: true, AppendLog); }
     }
 
     [RelayCommand]
@@ -2269,7 +2572,7 @@ public partial class MainViewModel : ObservableObject
                     if (File.Exists(profF)) File.Delete(profF);
                     if (File.Exists(pronF)) File.Delete(pronF);
                 }
-                catch { }
+                catch (Exception ex) { LogSwallowed($"RunPipeline.CleanWorking({s})", ex); }
             }
 
             // Dọn sạch thư mục thành phẩm output cũ nếu có
@@ -2284,7 +2587,7 @@ public partial class MainViewModel : ObservableObject
                     if (File.Exists(oldEpub)) File.Delete(oldEpub);
                 }
             }
-            catch { }
+            catch (Exception ex) { LogSwallowed($"RunPipeline.CleanOldOutput({book.Title})", ex, warn: true, AppendLog); }
 
             AppendLog("  🧹 [Clean Slate] Đã xóa sạch toàn bộ bản trích xuất, chunks, bản dịch và thành phẩm cũ. Bắt đầu dịch mới 100% từ đầu.");
 
@@ -2373,7 +2676,7 @@ public partial class MainViewModel : ObservableObject
                 book.BusyStatusText = "Hoàn tất";
                 book.BusyDetailText = "Sách tiếng Việt đã sẵn sàng";
                 AppendLog($"✨ HOÀN TẤT: Đã sẵn sàng sách tiếng Việt cho {book.DisplayTitle} (có thể tạo Audio ngay bên tab Audio)!");
-                LoadBooks();
+                await LoadBooksAsync();
                 return;
             }
 
@@ -2448,7 +2751,7 @@ public partial class MainViewModel : ObservableObject
                     AppendLog($"[Bước 4/6] Đã nạp hồ sơ văn chương (Book Profile) cho {book.Slug}");
                 }
             }
-            catch { }
+            catch (Exception ex) { LogSwallowed($"RunPipeline.LoadProfile({book.Slug})", ex, warn: true, AppendLog); }
             book.BusyProgressPercent = 30;
 
             // === BƯỚC 5: VÒNG LẶP DỊCH THÔNG MINH BẢO VỆ NGỮ CẢNH QUA API ===
@@ -2475,7 +2778,7 @@ public partial class MainViewModel : ObservableObject
                     text = c.TryGetProperty("text", out var tp) ? tp.GetString() ?? "" : "";
                     chapter = c.TryGetProperty("chapter", out var ch) ? ch.GetString() ?? "" : "";
                 }
-                catch { }
+                catch (Exception ex) { LogSwallowed($"RunPipeline.ReadChunk({Path.GetFileName(chunkFile)})", ex, warn: true, AppendLog); }
 
                 var progChunkFile = Path.Combine(progressDir, $"chunk_{chunkId:D3}.json");
                 string origText = text;
@@ -2492,7 +2795,7 @@ public partial class MainViewModel : ObservableObject
                         if (pdoc.RootElement.TryGetProperty("pinyin_text", out var pt) && !string.IsNullOrWhiteSpace(pt.GetString()))
                             pinyinText = pt.GetString()!;
                     }
-                    catch { }
+                    catch (Exception ex) { LogSwallowed($"RunPipeline.ReadSkeleton({Path.GetFileName(progChunkFile)})", ex); }
                 }
 
                 chunkMetaList.Add((i, chunkId, origText, pinyinText, chapter, progChunkFile, isTrilingual));
@@ -2524,7 +2827,7 @@ public partial class MainViewModel : ObservableObject
                             if (prevDoc.RootElement.TryGetProperty("translated_text", out var ptVal))
                                 prevChunkTrans = ptVal.GetString() ?? "";
                         }
-                        catch { }
+                        catch (Exception ex) { LogSwallowed("RunPipeline.ReadPrevContext", ex); }
                     }
 
                     var contextLines = new List<string>();
@@ -2570,7 +2873,7 @@ public partial class MainViewModel : ObservableObject
                                 existingTransText = tVal.ToString()!.Trim();
                             }
                         }
-                        catch { }
+                        catch (Exception ex) { LogSwallowed($"RunPipeline.ReadExistingProgress({Path.GetFileName(meta.progChunkFile)})", ex); }
                     }
 
                     // Nếu chunk này đã có bản dịch, kiểm tra xem bản dịch có bị lỗi sót chữ Hán, vỡ font, lặp câu hoặc lệch câu không
@@ -2736,7 +3039,7 @@ public partial class MainViewModel : ObservableObject
                             isTranslated = true;
                         }
                     }
-                    catch { }
+                    catch (Exception ex) { LogSwallowed($"RunPipeline.VerifyMissing({meta.chunkId})", ex); }
                 }
                 if (!isTranslated)
                 {
@@ -2748,10 +3051,10 @@ public partial class MainViewModel : ObservableObject
             {
                 AppendLog($"  ⛔ VẪN CÒN {missingChunkIds.Count} CHUNK CHƯA DỊCH ĐƯỢC SAU 2 VÒNG: [{string.Join(", ", missingChunkIds)}].", "error");
                 AppendLog("  → Pipeline DỪNG TRƯỚC bước merge để không tạo bản dịch thiếu chunk. Toàn bộ chunk đã dịch vẫn được giữ nguyên.", "error");
-                AppendLog("  → Bạn hãy đợi server upstream đỡ tải rồi bấm 'Sửa chữa & Rà soát' — chức năng này tự dịch bù đúng các chunk còn thiếu, KHÔNG dịch lại từ đầu.", "warning");
+                AppendLog("  → Bạn hãy đợi server upstream đỡ tải rồi bấm 'Dịch bù chunk thiếu' — chức năng này tự dịch bù đúng các chunk còn thiếu, KHÔNG dịch lại từ đầu.", "warning");
                 book.BusyStatusText = "Tạm dừng: còn chunk lỗi API";
                 book.BusyDetailText = $"Còn {missingChunkIds.Count} chunk chưa dịch được do lỗi API";
-                LoadBooks();
+                await LoadBooksAsync();
                 return; // Dừng trước merge, giữ nguyên progress đã dịch
             }
 
@@ -2818,7 +3121,7 @@ public partial class MainViewModel : ObservableObject
                     File.Copy(rawMdPath, destRawFinal, true);
                     AppendLog($"📄 Đã xuất bản gốc vào: final/raw.md");
                 }
-                catch { }
+                catch (Exception ex) { LogSwallowed($"RunPipeline.CopyRaw({book.Slug})", ex, warn: true, AppendLog); }
             }
 
             // Tạo metadata.json đầy đủ theo checklist bắt buộc của /dich
@@ -2862,7 +3165,7 @@ public partial class MainViewModel : ObservableObject
                     }
                 }
             }
-            catch { }
+            catch (Exception ex) { LogSwallowed($"RunPipeline.CopyImages({book.Slug})", ex, warn: true, AppendLog); }
 
             // Tạo file EPUB thành phẩm
             var sourceMdForEpub = isChineseBook && File.Exists(Path.Combine(finalDir, "tamngu.md"))
@@ -2894,7 +3197,7 @@ public partial class MainViewModel : ObservableObject
                     File.Move(book.FilePath, destInputFile);
                 }
             }
-            catch { }
+            catch (Exception ex) { LogSwallowed($"RunPipeline.MoveInput({book.Slug})", ex, warn: true, AppendLog); }
 
             book.BusyProgressPercent = 100;
             book.BusyStatusText = "Hoàn tất";
@@ -2903,7 +3206,7 @@ public partial class MainViewModel : ObservableObject
             AppendLog($"📂 Thư mục sản phẩm: {outputBookDir}");
 
             // Tự động load lại danh sách sách
-            LoadBooks();
+            await LoadBooksAsync();
         }
         catch (OperationCanceledException)
         {
@@ -2949,7 +3252,7 @@ public partial class MainViewModel : ObservableObject
                     actualSlug = s.GetString()!;
                 }
             }
-            catch { }
+            catch (Exception ex) { LogSwallowed($"RepairBook.ReadMeta({book.Title})", ex, warn: true, AppendLog); }
         }
 
         IsPipelineBusy = true;
@@ -2957,7 +3260,7 @@ public partial class MainViewModel : ObservableObject
         _currentCts = new CancellationTokenSource();
         var ct = _currentCts.Token;
 
-        AppendLog($"🔧 BẮT ĐẦU RÀ SOÁT & SỬA CHỮA THÔNG MINH: {book.DisplayTitle} ({actualSlug})");
+        AppendLog($"🔧 BẮT ĐẦU DỊCH BÙ CHUNK THIẾU: {book.DisplayTitle} ({actualSlug})");
         try
         {
             // 1. Kiểm tra raw.md
@@ -3025,7 +3328,8 @@ public partial class MainViewModel : ObservableObject
             string bookProfile = "";
             if (File.Exists(profilePath))
             {
-                try { bookProfile = await File.ReadAllTextAsync(profilePath, ct); } catch { }
+                try { bookProfile = await File.ReadAllTextAsync(profilePath, ct); }
+                catch (Exception ex) { LogSwallowed($"RepairBook.LoadProfile({actualSlug})", ex, warn: true, AppendLog); }
             }
 
             var chunkFiles = Directory.GetFiles(chunksDir, "chunk-*.json").OrderBy(f => f).ToArray();
@@ -3054,7 +3358,7 @@ public partial class MainViewModel : ObservableObject
                     AppendLog($"  🧹 Đã dọn dẹp {cleanedPhantom} chunk rác/thừa không thuộc sách.");
                 }
             }
-            catch { }
+            catch (Exception ex) { LogSwallowed($"RepairBook.CleanPhantom({actualSlug})", ex); }
 
             AppendLog($"🔍 Đang quét và kiểm tra chất lượng đa tầng ({chunkFiles.Length} chunks)...");
 
@@ -3079,7 +3383,7 @@ public partial class MainViewModel : ObservableObject
                     text = c.TryGetProperty("text", out var tp) ? tp.GetString() ?? "" : "";
                     chapter = c.TryGetProperty("chapter", out var ch) ? ch.GetString() ?? "" : "";
                 }
-                catch { }
+                catch (Exception ex) { LogSwallowed($"RepairBook.ReadChunk({Path.GetFileName(chunkFile)})", ex, warn: true, AppendLog); }
 
                 var progChunkFile = Path.Combine(progressDir, $"chunk_{chunkId:D3}.json");
                 string origText = text;
@@ -3110,7 +3414,7 @@ public partial class MainViewModel : ObservableObject
                         if (progObj.TryGetValue("translated_text", out var tt) && !string.IsNullOrWhiteSpace(tt?.ToString()))
                             currentTrans = tt.ToString()!;
                     }
-                    catch { }
+                    catch (Exception ex) { LogSwallowed($"RepairBook.ReadProgress({Path.GetFileName(progChunkFile)})", ex); }
                 }
 
                 // KIỂM TRA ĐA TẦNG THÔNG MINH
@@ -3218,7 +3522,7 @@ public partial class MainViewModel : ObservableObject
                                     prevContextText = string.Join("\n", prevLines.TakeLast(takeCount));
                                 }
                             }
-                            catch { }
+                            catch (Exception ex) { LogSwallowed("RepairBook.ReadPrevContext", ex); }
                         }
                     }
 
@@ -3341,7 +3645,7 @@ public partial class MainViewModel : ObservableObject
                     File.Copy(extractedRaw, destRaw, true);
                     AppendLog($"📄 Đã xuất bản gốc vào: final/raw.md");
                 }
-                catch { }
+                catch (Exception ex) { LogSwallowed($"RepairBook.CopyRaw({actualSlug})", ex, warn: true, AppendLog); }
             }
 
             // Tạo metadata.json
@@ -3385,7 +3689,7 @@ public partial class MainViewModel : ObservableObject
                     }
                 }
             }
-            catch { }
+            catch (Exception ex) { LogSwallowed($"RepairBook.CopyImages({actualSlug})", ex, warn: true, AppendLog); }
 
             // Tạo lại duy nhất 1 file EPUB chuẩn ở gốc thư mục (<Tên Sách>.epub) theo đúng quy chuẩn dự án
             var viMd = Path.Combine(finalDir, "vi.md");
@@ -3407,9 +3711,9 @@ public partial class MainViewModel : ObservableObject
 
             book.BusyProgressPercent = 100;
             book.BusyStatusText = "Hoàn tất";
-            book.BusyDetailText = "Rà soát & Sửa chữa thành công 100%";
-            AppendLog($"✨ HOÀN TẤT RÀ SOÁT & SỬA CHỮA THÀNH CÔNG: {book.DisplayTitle}!");
-            LoadBooks();
+            book.BusyDetailText = "Dịch bù chunk thiếu thành công 100%";
+            AppendLog($"✨ HOÀN TẤT DỊCH BÙ CHUNK THIẾU: {book.DisplayTitle}!");
+            await LoadBooksAsync();
         }
         catch (OperationCanceledException)
         {
@@ -3779,12 +4083,32 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand]
     private async Task LoadVoicesAsync()
     {
-        var voices = await _pipeline.GetVoiceListAsync();
-        VoiceList.Clear();
-        foreach (var v in voices) VoiceList.Add(v);
-        if (VoiceList.Count > 0 && string.IsNullOrEmpty(SelectedVoice))
-            SelectedVoice = VoiceList[0];
-        AppendLog($"Đã tải {VoiceList.Count} giọng");
+        try
+        {
+            var profiles = await _pipeline.GetVoiceProfilesAsync();
+            UpdateVoiceRecommendationState(profiles);
+
+            var active = _pipeline.GetActiveVoiceName();
+            if (!string.IsNullOrWhiteSpace(active))
+                ActiveVoiceName = active;
+
+            VoiceList.Clear();
+            foreach (var p in VoiceProfiles)
+                VoiceList.Add(p.Name);
+            if (!string.IsNullOrWhiteSpace(active) && !VoiceList.Contains(active))
+                VoiceList.Add(active);
+
+            if (!string.IsNullOrWhiteSpace(active) && VoiceList.Contains(active) && string.IsNullOrEmpty(SelectedVoice))
+                SelectedVoice = active;
+            else if (VoiceList.Count > 0 && string.IsNullOrEmpty(SelectedVoice))
+                SelectedVoice = VoiceList[0];
+
+            AppendLog($"Đã tải {VoiceList.Count} giọng (active: {(string.IsNullOrWhiteSpace(ActiveVoiceName) ? "chưa đặt" : ActiveVoiceName)}, khuyên dùng: {(string.IsNullOrWhiteSpace(RecommendedVoiceName) ? "chưa có" : RecommendedVoiceName)})");
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"[Lỗi] Tải danh sách giọng: {ex.Message}", "error");
+        }
     }
 
     [RelayCommand]
@@ -3805,8 +4129,7 @@ public partial class MainViewModel : ObservableObject
         AppendLog($"Đang tạo bản đọc thử: {SelectedVoice}");
         try
         {
-            var escapedText = VoicePreviewText.Replace("\\", "\\\\").Replace("\"", "\\\"");
-            var args = $"preview \"{SelectedVoice}\" --text \"{escapedText}\"";
+            var args = new[] { "preview", SelectedVoice, "--text", VoicePreviewText ?? "", "--ref-denoise", AudioRefDenoise };
             var ok = await _pipeline.RunManageVoiceAsync(args, ct);
 
             if (!ok || !File.Exists(previewPath))
@@ -3878,8 +4201,23 @@ public partial class MainViewModel : ObservableObject
         if (string.IsNullOrEmpty(SelectedVoice)) return;
         try
         {
-            await _pipeline.RunManageVoiceAsync($"set-active \"{SelectedVoice}\"");
-            AppendLog($"Đã set giọng active: {SelectedVoice}");
+            var ok = await _pipeline.RunManageVoiceAsync(new[] { "set-active", SelectedVoice });
+            if (!ok)
+            {
+                AppendLog($"[Lỗi] Không thể đặt giọng chính: {SelectedVoice}", "error");
+                return;
+            }
+            var active = _pipeline.GetActiveVoiceName();
+            ActiveVoiceName = string.IsNullOrWhiteSpace(active) ? SelectedVoice : active;
+
+            // Cập nhật lại giọng hiển thị trên thẻ sách nào đang trỏ theo active mặc định
+            foreach (var b in OutputBooks)
+            {
+                UpdateBookStatus(b);
+            }
+
+            AppendLog($"Đã đặt giọng chính (active): {ActiveVoiceName}");
+            ShowSnackbarSafe($"Đã đặt giọng chính: {ActiveVoiceName}", isError: false);
         }
         catch (Exception ex)
         {
@@ -3917,9 +4255,17 @@ public partial class MainViewModel : ObservableObject
         AppendLog($"Trích xuất giọng: {VoiceName}");
         try
         {
-            var args = $"extract --name \"{VoiceName}\" --auto";
-            if (!string.IsNullOrWhiteSpace(VoiceGender)) args += $" --gender {VoiceGender}";
-            if (!string.IsNullOrWhiteSpace(VoiceDescription)) args += $" --description \"{VoiceDescription}\"";
+            var args = new List<string> { "extract", "--name", VoiceName.Trim(), "--auto" };
+            if (!string.IsNullOrWhiteSpace(VoiceGender))
+            {
+                args.Add("--gender");
+                args.Add(VoiceGender.Trim());
+            }
+            if (!string.IsNullOrWhiteSpace(VoiceDescription))
+            {
+                args.Add("--description");
+                args.Add(VoiceDescription.Trim());
+            }
             var ok = await _pipeline.RunManageVoiceAsync(args, ct);
             if (ok)
             {
@@ -3942,16 +4288,32 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand]
     private void ResetAudioConfig()
     {
-        AudioUseGpu = true;
-        AudioBatchSize = 16;
-        AudioTemperature = 0.3;
-        AudioTopK = 10;
-        AudioMusicAuto = true;
-        AudioMusicVolume = 0.15;
-        AudioBitrate = "128k";
-        AudioReadTitles = true;
-        AudioMergeChapters = false;
-        AudioForceRegenerate = false;
-        AppendLog("Đã khôi phục toàn bộ Cấu hình Audiobook về chuẩn dự án (GPU RTX, Batch 16, Nhạc nền AI 15%, Temp 0.3, Top-K 10).");
+        _isLoadingAudioConfig = true;
+        try
+        {
+            AudioUseGpu = true;
+            AudioBatchSize = 32;
+            AudioTemperature = 0.3;
+            AudioTopK = 10;
+            AudioMusicAuto = true;
+            AudioMusicVolume = 0.15;
+            AudioBitrate = "128k";
+            AudioReadTitles = true;
+            AudioMergeChapters = false;
+            AudioForceRegenerate = false;
+            AudioAsrCheck = false;
+            AudioAsrCerMax = 0.15;
+            AudioAsrRetries = 2;
+            AudioRefDenoise = "auto";
+            AudioModelDir = "";
+            AudioOutDir = "";
+            AudioQualityPreset = AudioQualityPresetHelper.Standard;
+        }
+        finally
+        {
+            _isLoadingAudioConfig = false;
+        }
+        SaveAudioConfigSafe();
+        AppendLog("Đã khôi phục toàn bộ Cấu hình Audiobook về chuẩn dự án (GPU RTX, Batch 32, Nhạc nền AI 15%, Temp 0.3, Top-K 10, ASR off, Denoise auto).");
     }
 }
