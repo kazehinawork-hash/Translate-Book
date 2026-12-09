@@ -345,6 +345,15 @@ namespace TranslateBook.Views
 
             BuildTocFromContent(targetContent);
 
+            // Chế độ song song luôn dùng toàn bề ngang -> khoá ô chọn độ rộng để khỏi tưởng bị hỏng
+            if (CmbWidth != null)
+            {
+                CmbWidth.IsEnabled = mode != "split";
+                CmbWidth.ToolTip = mode == "split"
+                    ? "Chế độ Song song luôn dùng toàn bề ngang"
+                    : "Độ rộng lề trang";
+            }
+
             if (WebView?.CoreWebView2 != null)
             {
                 WebView.CoreWebView2.NavigateToString(html);

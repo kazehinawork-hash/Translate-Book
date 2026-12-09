@@ -57,6 +57,14 @@ AUTO_BEST_TEST_TEXT = (
 )
 
 
+def _source_for_metadata(source: str) -> str:
+    """Đường dẫn nguồn ghi vào metadata: tương đối nếu cùng ổ đĩa, ngược lại giữ tuyệt đối."""
+    try:
+        return os.path.relpath(source, PROJECT_ROOT)
+    except ValueError:  # khác ổ đĩa (vd nguồn ở C:, dự án ở E:)
+        return os.path.abspath(source)
+
+
 def _patch_torchaudio_load() -> None:
     """Fallback torchaudio.load sang soundfile khi torchcodec thiếu FFmpeg shared DLL trên Windows."""
     try:
@@ -552,7 +560,7 @@ def extract_voice(name: str, source: str, start: float, duration: float,
     # Save metadata
     metadata = {
         "name": name,
-        "source_file": os.path.relpath(source, PROJECT_ROOT),
+        "source_file": _source_for_metadata(source),
         "start_time": round(float(start), 2),
         "duration": round(float(duration), 2),
         "sample_rate": sr,
@@ -846,6 +854,67 @@ def delete_voice(name: str):
     if os.path.exists(json_path):
         os.remove(json_path)
         print(f"🗑️  Deleted: {json_path}")
+    for cand in _candidate_files(name):
+        try:
+            os.remove(cand)
+        except OSError:
+            pass
+
+
+def _candidate_files(name: str) -> list:
+    """Các file nghe thử `<name>_cand_NN_t<giây>s.mp3` trong output/samples/voice_candidates/."""
+    d = os.path.join(PROJECT_ROOT, "output", "samples", "voice_candidates")
+    if not os.path.isdir(d):
+        return []
+    pat = re.compile("^" + re.escape(name) + r"_cand_\d+_t\d+s\.mp3$")
+    return [os.path.join(d, f) for f in os.listdir(d) if pat.match(f)]
+
+
+def rename_voice(old: str, new: str) -> bool:
+    """Đổi tên voice: wav/json, tên trong json, file ứng viên, và active.json nếu đang trỏ tới nó."""
+    old = _sanitize_name(old)
+    new = _sanitize_name(new)
+    if not new:
+        print("❌ Tên mới không hợp lệ.")
+        return False
+    old_wav, old_json = _voice_path(old)
+    new_wav, new_json = _voice_path(new)
+    if not os.path.exists(old_wav):
+        print(f"❌ Voice '{old}' not found.")
+        return False
+    if old == new:
+        print("ℹ️  Tên mới trùng tên cũ.")
+        return True
+    if os.path.exists(new_wav) or os.path.exists(new_json):
+        print(f"❌ Đã có voice tên '{new}'.")
+        return False
+
+    os.replace(old_wav, new_wav)
+    meta = {}
+    if os.path.exists(old_json):
+        with open(old_json, "r", encoding="utf-8") as f:
+            meta = json.load(f)
+        os.remove(old_json)
+    meta["name"] = new
+    with open(new_json, "w", encoding="utf-8") as f:
+        json.dump(meta, f, ensure_ascii=False, indent=2)
+
+    for cand in _candidate_files(old):
+        base = os.path.basename(cand)
+        os.replace(cand, os.path.join(os.path.dirname(cand), new + base[len(old):]))
+
+    if os.path.exists(ACTIVE_JSON):
+        try:
+            with open(ACTIVE_JSON, "r", encoding="utf-8") as f:
+                act = json.load(f)
+            if act.get("name") == old:
+                act["name"] = new
+                with open(ACTIVE_JSON, "w", encoding="utf-8") as f:
+                    json.dump(act, f, ensure_ascii=False, indent=2)
+        except (OSError, ValueError):
+            pass
+    print(f"✅ Đã đổi tên voice: {old} → {new}")
+    return True
 
 
 def set_active(name: str):
@@ -1002,6 +1071,10 @@ def main():
     p_info.add_argument("name", help="Tên voice")
 
     # delete
+    p_ren = sub.add_parser("rename", help="Đổi tên voice")
+    p_ren.add_argument("name", help="Tên hiện tại")
+    p_ren.add_argument("new_name", help="Tên mới")
+
     p_del = sub.add_parser("delete", help="Xóa voice")
     p_del.add_argument("name", help="Tên voice")
 
@@ -1030,6 +1103,8 @@ def main():
         list_voices()
     elif args.command == "info":
         show_info(args.name)
+    elif args.command == "rename":
+        sys.exit(0 if rename_voice(args.name, args.new_name) else 1)
     elif args.command == "delete":
         delete_voice(args.name)
     elif args.command == "set-active":

@@ -89,3 +89,40 @@ def test_expand_name_initials():
     out = a.prepare_text_for_tts("J. P. Morgan và R.W.Emerson.")
     assert "phường" not in out and "giây pê morgan" in out and "rờ vê kép emerson" in out
     assert a.expand_name_initials("ông A. Lincoln") == "ông A. Lincoln"
+
+
+def test_source_for_metadata_cross_drive(monkeypatch):
+    import manage_voice as mv
+    def boom(*a, **k):
+        raise ValueError("path is on mount 'C:', start on mount 'E:'")
+    monkeypatch.setattr(mv.os.path, "relpath", boom)
+    assert mv._source_for_metadata("C:/x/a.mp3").replace("\\", "/").endswith("x/a.mp3")
+
+
+def test_rename_and_delete_voice(tmp_path, monkeypatch):
+    import json, os
+    import manage_voice as mv
+    voices = tmp_path / "core" / "voices"
+    cands = tmp_path / "output" / "samples" / "voice_candidates"
+    voices.mkdir(parents=True); cands.mkdir(parents=True)
+    monkeypatch.setattr(mv, "PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr(mv, "VOICES_DIR", str(voices))
+    monkeypatch.setattr(mv, "ACTIVE_JSON", str(voices / "active.json"))
+    (voices / "abc.wav").write_bytes(b"x")
+    (voices / "abc.json").write_text(json.dumps({"name": "abc"}), encoding="utf-8")
+    (voices / "active.json").write_text(json.dumps({"name": "abc"}), encoding="utf-8")
+    (cands / "abc_cand_01_t8s.mp3").write_bytes(b"x")
+    (cands / "abcd_cand_01_t8s.mp3").write_bytes(b"x")  # giọng khác, không được đụng
+
+    assert mv.rename_voice("abc", "Giong Moi") is True
+    assert (voices / "giong_moi.wav").exists() and not (voices / "abc.wav").exists()
+    assert json.loads((voices / "giong_moi.json").read_text("utf-8"))["name"] == "giong_moi"
+    assert json.loads((voices / "active.json").read_text("utf-8"))["name"] == "giong_moi"
+    assert (cands / "giong_moi_cand_01_t8s.mp3").exists() and (cands / "abcd_cand_01_t8s.mp3").exists()
+    assert mv.rename_voice("giong_moi", "giong_moi") is True
+    (voices / "x.wav").write_bytes(b"x")
+    assert mv.rename_voice("giong_moi", "x") is False  # trùng tên
+
+    mv.delete_voice("giong_moi")
+    assert not (voices / "giong_moi.wav").exists()
+    assert not (cands / "giong_moi_cand_01_t8s.mp3").exists() and (cands / "abcd_cand_01_t8s.mp3").exists()

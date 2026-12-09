@@ -109,8 +109,10 @@ public partial class MainViewModel : ObservableObject
     [ObservableProperty] private ObservableCollection<string> _voiceList = new();
     [ObservableProperty] private string _selectedVoice = "";
     [ObservableProperty] private string _voiceName = "";
-    [ObservableProperty] private string _voiceGender = "";
+    [ObservableProperty] private string _voiceGender = "female";
     [ObservableProperty] private string _voiceDescription = "";
+    [ObservableProperty] private string _voiceSourcePath = "";
+    [ObservableProperty] private bool _voiceSeparate = true;
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsBusyAny))]
     private bool _isVoiceBusy;
@@ -4337,14 +4339,27 @@ public partial class MainViewModel : ObservableObject
     private async Task ExtractVoiceAsync()
     {
         if (string.IsNullOrWhiteSpace(VoiceName)) return;
+        if (IsVoiceBusy || _currentCts != null)
+        {
+            AppendLog("Đang có thao tác khác chạy, vui lòng đợi hoặc nhấn Hủy.", "warning");
+            return;
+        }
+        var source = (VoiceSourcePath ?? "").Trim().Trim('"');
+        if (string.IsNullOrEmpty(source) || !File.Exists(source))
+        {
+            AppendLog("[Lỗi] Chưa chọn file audio nguồn (MP3/WAV) để clone giọng.", "error");
+            return;
+        }
         IsVoiceBusy = true;
         _currentCts = new CancellationTokenSource();
         var ct = _currentCts.Token;
 
-        AppendLog($"Trích xuất giọng: {VoiceName}");
+        AppendLog($"Trích xuất giọng: {VoiceName} từ {Path.GetFileName(source)}");
         try
         {
-            var args = new List<string> { "extract", "--name", VoiceName.Trim(), "--auto" };
+            var args = new List<string> { "extract", "--name", VoiceName.Trim(), "--source", source, "--auto-best", "6" };
+            if (VoiceSeparate) args.Add("--separate");
+            if (AudioUseGpu) args.Add("--gpu");
             if (!string.IsNullOrWhiteSpace(VoiceGender))
             {
                 args.Add("--gender");

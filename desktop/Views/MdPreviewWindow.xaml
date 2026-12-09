@@ -49,19 +49,16 @@
                             Margin="0,0,8,0" VerticalAlignment="Center"/>
 
                     <!-- Font -->
-                    <ComboBox x:Name="CmbFont" Width="150" Height="30" Margin="0,0,6,0" FontSize="11.5"
+                    <ComboBox x:Name="CmbFont" Width="140" Height="30" Margin="0,0,6,0" FontSize="11.5"
                               Style="{StaticResource GlassComboBox}"
                               SelectionChanged="CmbFont_SelectionChanged" ToolTip="Chọn kiểu phông chữ">
                         <ComboBoxItem Content="Mặc định (Segoe UI)" IsSelected="True" Tag="'Segoe UI', -apple-system, BlinkMacSystemFont, Arial, sans-serif"/>
-                        <ComboBoxItem Content="Có chân (Serif)" Tag="'Merriweather', 'Georgia', 'Times New Roman', serif"/>
-                        <ComboBoxItem Content="Bookerly (Kindle)" Tag="'Bookerly', 'Literata', 'Merriweather', 'Georgia', 'Times New Roman', serif"/>
-                        <ComboBoxItem Content="Trung - Việt (Noto)" Tag="'Noto Serif SC', 'Noto Serif', 'Georgia', serif"/>
-                        <ComboBoxItem Content="Cổ điển (KaiTi)" Tag="'KaiTi', 'STKaiti', 'Cambria', serif"/>
-                        <ComboBoxItem Content="Đơn cách (Mono)" Tag="'Consolas', 'Courier New', monospace"/>
+                        <ComboBoxItem Content="Có chân (Serif)" Tag="'Cambria', 'Times New Roman', serif"/>
+                        <ComboBoxItem Content="Hán - Việt (Noto)" Tag="'Noto Serif', 'Cambria', 'Noto Serif SC', 'Times New Roman', serif"/>
                     </ComboBox>
 
                     <!-- Width -->
-                    <ComboBox x:Name="CmbWidth" Width="110" Height="30" Margin="0,0,6,0" FontSize="11.5"
+                    <ComboBox x:Name="CmbWidth" Width="132" Height="30" Margin="0,0,6,0" FontSize="11.5"
                               Style="{StaticResource GlassComboBox}"
                               SelectionChanged="CmbWidth_SelectionChanged" ToolTip="Độ rộng lề trang">
                         <ComboBoxItem Content="Gọn (650px)" Tag="650px"/>
@@ -71,7 +68,7 @@
                     </ComboBox>
 
                     <!-- Line Height -->
-                    <ComboBox x:Name="CmbLineHeight" Width="108" Height="30" Margin="0,0,4,0" FontSize="11.5"
+                    <ComboBox x:Name="CmbLineHeight" Width="124" Height="30" Margin="0,0,4,0" FontSize="11.5"
                               Style="{StaticResource GlassComboBox}"
                               SelectionChanged="CmbLineHeight_SelectionChanged" ToolTip="Khoảng cách dòng">
                         <ComboBoxItem Content="Dày (1.5x)" Tag="1.5"/>
