@@ -113,6 +113,20 @@ namespace TranslateBook.Views
             return false;
         }
 
+        /// <summary>Mờ dần ngắn khi chuyển trang (chỉ đổi Opacity, không tốn GPU).</summary>
+        private void NavView_Navigated(NavigationView sender, NavigatedEventArgs args)
+        {
+            if (args.Page is not FrameworkElement page) return;
+            page.Opacity = 0;
+            page.BeginAnimation(UIElement.OpacityProperty, new System.Windows.Media.Animation.DoubleAnimation(0, 1,
+                TimeSpan.FromMilliseconds(160))
+            {
+                EasingFunction = new System.Windows.Media.Animation.QuadraticEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut },
+                FillBehavior = System.Windows.Media.Animation.FillBehavior.Stop
+            });
+            page.Opacity = 1; // giá trị cuối sau khi animation dừng
+        }
+
         private void MainWindow_Loaded(object sender, RoutedEventArgs e)
         {
             if (NavView.SelectedItem is NavigationViewItem item && item.TargetPageType != null)

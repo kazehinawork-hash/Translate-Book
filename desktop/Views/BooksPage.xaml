@@ -4,6 +4,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
         xmlns:models="clr-namespace:TranslateBook.Models"
+        xmlns:motion="clr-namespace:TranslateBook.Converters"
         Loaded="Page_Loaded"
         TextOptions.TextFormattingMode="Display"
         TextOptions.TextRenderingMode="ClearType"
@@ -162,7 +163,7 @@
                         </ItemsControl.ItemsPanel>
                         <ItemsControl.ItemTemplate>
                             <DataTemplate DataType="{x:Type models:BookStatus}">
-                                <ui:Card Margin="6" Width="320" Padding="16" Style="{StaticResource InteractiveCard}"
+                                <ui:Card motion:UiMotion.Stagger="True" Margin="6" Width="320" Padding="16" Style="{StaticResource InteractiveCard}"
                                          Tag="{Binding DataContext, ElementName=BooksPageRoot}">
                                     <ui:Card.ContextMenu>
                                         <ContextMenu>
@@ -345,7 +346,7 @@
                                             </Grid>
 
                                             <!-- Glowing Glass Progress Bar -->
-                                            <ProgressBar Grid.Row="1" Value="{Binding ProgressPercent, Mode=OneWay}" Maximum="100"
+                                            <ProgressBar Grid.Row="1" motion:UiMotion.SmoothValue="{Binding ProgressPercent, Mode=OneWay}" Maximum="100"
                                                          Style="{StaticResource GlassProgressBar}" Height="7"/>
 
                                             <!-- Sub details / Step counter -->
@@ -420,7 +421,7 @@
                                     </ItemsControl.ItemsPanel>
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate DataType="{x:Type models:BookStatus}">
-                                            <ui:Card Margin="5" Padding="12" Style="{StaticResource InteractiveCard}"
+                                            <ui:Card motion:UiMotion.Stagger="True" Margin="5" Padding="12" Style="{StaticResource InteractiveCard}"
                                                      VerticalAlignment="Stretch" HorizontalAlignment="Stretch"
                                                      VerticalContentAlignment="Stretch" HorizontalContentAlignment="Stretch"
                                                      Tag="{Binding DataContext, ElementName=BooksPageRoot}">
@@ -590,7 +591,7 @@
                                                     <ColumnDefinition Width="*"/>
                                                     <ColumnDefinition Width="Auto"/>
                                                 </Grid.ColumnDefinitions>
-                                                <ProgressBar Grid.Column="0" Value="{Binding ProgressPercent, Mode=OneWay}" Maximum="100"
+                                                <ProgressBar Grid.Column="0" motion:UiMotion.SmoothValue="{Binding ProgressPercent, Mode=OneWay}" Maximum="100"
                                                              Style="{StaticResource GlassProgressBar}" Height="7" Margin="0,0,8,0"/>
                                                 <TextBlock Grid.Column="1" Text="{Binding ProgressPercent, StringFormat={}{0:F0}%}"
                                                            FontSize="11" FontWeight="Bold" VerticalAlignment="Center"

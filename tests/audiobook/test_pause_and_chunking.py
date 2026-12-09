@@ -126,3 +126,56 @@ def test_rename_and_delete_voice(tmp_path, monkeypatch):
     mv.delete_voice("giong_moi")
     assert not (voices / "giong_moi.wav").exists()
     assert not (cands / "giong_moi_cand_01_t8s.mp3").exists() and (cands / "abcd_cand_01_t8s.mp3").exists()
+
+
+def test_detect_chapters_deep_headings_and_duplicate_numbers(tmp_path):
+    """'#### Chương N' (heading sâu) phải tách được chương; số lặp → đánh số lại."""
+    import audiobook_long as al
+    md = tmp_path / "vi.md"
+    md.write_text(
+        "# Tên sách\n\n## [1] Text/a.html\n\n#### Chương 1\n\nNội dung một.\n\n"
+        "#### Chương 2\n\nNội dung hai.\n\n#### Chương 2 (tiếp)\n\nNội dung ba.\n",
+        encoding="utf-8")
+    chapters, _ = al.detect_chapters(str(md))
+    assert [c["num"] for c in chapters] == [1, 2, 3]
+
+
+def test_trim_silence_cuts_tail_but_keeps_speech():
+    import numpy as np
+    import audiobook_long as al
+    sr = al.SAMPLE_RATE
+    speech = (0.3 * np.sin(np.linspace(0, 2000, sr))).astype(np.float32)  # 1s
+    padded = np.concatenate([np.zeros(sr // 2, np.float32), speech, np.zeros(sr // 2, np.float32)])
+    out = al.trim_silence(padded)
+    # còn ≈ 1s tiếng + 15ms đầu + 60ms đuôi (sai số vài mẫu)
+    expected = sr + int(sr * 0.075)
+    assert abs(len(out) - expected) < sr * 0.01
+    assert len(al.trim_silence(np.zeros(100, np.float32))) == 100  # toàn lặng → giữ nguyên
+
+
+def test_speech_rate_suspect():
+    import numpy as np
+    import audiobook_long as al
+    text = "x" * 150
+    ok = np.zeros(int(al.SAMPLE_RATE * 10), np.float32)      # 15 ký tự/s
+    fast = np.zeros(int(al.SAMPLE_RATE * 3), np.float32)     # 50 ký tự/s (nuốt chữ)
+    slow = np.zeros(int(al.SAMPLE_RATE * 30), np.float32)    # 5 ký tự/s (lặp/kéo dài)
+    assert not al.speech_rate_suspect(text, ok)
+    assert al.speech_rate_suspect(text, fast)
+    assert al.speech_rate_suspect(text, slow)
+    assert not al.speech_rate_suspect("ngắn", fast)           # đoạn ngắn bỏ qua
+
+
+def test_split_oversized_chapters():
+    import audiobook_long as al
+    lines = []
+    for p in range(10):
+        lines += ["a" * 100, ""]
+    chapters = [{"num": 1, "title": "Dài", "line_start": 0, "line_end": len(lines)}]
+    out = al.split_oversized_chapters(chapters, lines, max_chars=400)
+    assert len(out) >= 3
+    assert [c["num"] for c in out] == list(range(1, len(out) + 1))
+    assert out[0]["line_start"] == 0 and out[-1]["line_end"] == len(lines)
+    assert all(a["line_end"] == b["line_start"] for a, b in zip(out, out[1:]))
+    # chương ngắn giữ nguyên
+    assert al.split_oversized_chapters(chapters, lines, max_chars=10_000) == chapters

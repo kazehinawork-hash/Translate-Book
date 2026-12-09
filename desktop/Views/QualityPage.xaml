@@ -35,7 +35,7 @@
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                     <ui:SymbolIcon Symbol="ShieldCheckmark24" FontSize="22" Margin="0,0,8,0"
                                    Foreground="{DynamicResource AccentFillColorDefaultBrush}"/>
-                    <TextBlock Text="Chất lượng Audiobook &amp; Kiểm lặp (QA)" FontSize="20" FontWeight="Bold"
+                    <TextBlock Text="Chất lượng Audiobook (QA)" FontSize="20" FontWeight="Bold"
                                TextTrimming="CharacterEllipsis"
                                Foreground="{DynamicResource TextFillColorPrimaryBrush}" VerticalAlignment="Center"/>
                 </StackPanel>
@@ -194,7 +194,7 @@
                                     ToolTip="Audiobook có MP3 mới hơn báo cáo QA — số liệu bên dưới là của audio cũ. Bấm 'Quét sách này' để cập nhật."
                                     VerticalAlignment="Center"
                                     Visibility="{Binding SelectedQaBook.ReportOutdated, Converter={StaticResource BoolToVisibilityConverter}}">
-                                <TextBlock Text="⚠️ Báo cáo cũ hơn audio" FontSize="11" Foreground="#FFB74D"/>
+                                <TextBlock Text="⚠️ Cũ" FontSize="11" Foreground="#FFB74D"/>
                             </Border>
                         </StackPanel>
 

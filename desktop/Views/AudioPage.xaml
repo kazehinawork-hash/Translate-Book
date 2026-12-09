@@ -3,6 +3,7 @@
       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
       xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
       xmlns:models="clr-namespace:TranslateBook.Models"
+        xmlns:motion="clr-namespace:TranslateBook.Converters"
       xmlns:services="clr-namespace:TranslateBook.Services"
       Loaded="Page_Loaded"
       ScrollViewer.CanContentScroll="False"
@@ -558,7 +559,7 @@
                         </ItemsControl.ItemsPanel>
                         <ItemsControl.ItemTemplate>
                             <DataTemplate DataType="{x:Type models:BookStatus}">
-                                <ui:Card Margin="6" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" VerticalContentAlignment="Top" Padding="14">
+                                <ui:Card motion:UiMotion.Stagger="True" Margin="6" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" VerticalContentAlignment="Top" Padding="14">
                                     <ui:Card.Style>
                                         <Style TargetType="ui:Card" BasedOn="{StaticResource InteractiveCard}">
                                             <Style.Triggers>
@@ -668,7 +669,7 @@
                                                 <TextBlock Grid.Column="1" Text="{Binding AudioProgressPercent, StringFormat={}{0:F0}%}" FontSize="11" FontWeight="Bold"
                                                            Foreground="{DynamicResource AccentFillColorDefaultBrush}"/>
                                             </Grid>
-                                            <ProgressBar Grid.Row="1" Value="{Binding AudioProgressPercent, Mode=OneWay}" Maximum="100"
+                                            <ProgressBar Grid.Row="1" motion:UiMotion.SmoothValue="{Binding AudioProgressPercent, Mode=OneWay}" Maximum="100"
                                                          Style="{StaticResource GlassProgressBar}" Height="7"/>
                                             <TextBlock Grid.Row="2" Text="{Binding BusyDetailText}"
                                                        FontSize="10" Foreground="{DynamicResource TextFillColorTertiaryBrush}"
