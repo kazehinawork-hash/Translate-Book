@@ -57,8 +57,14 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(_
 # Config
 MAX_CHARS = 280          # chars per chunk (chunk dài hơn → model có ngữ cảnh, bớt nuốt phụ âm đầu câu/đoạn)
 TTS_MAX_CHARS = 320      # giới hạn char của vieneu (phải >= MAX_CHARS để thư viện KHÔNG cắt lại → không vỡ câu)
-SILENCE_BETWEEN = 0.4    # seconds silence between chunks
-SILENCE_PARA = 0.8       # seconds silence between paragraphs
+SILENCE_BETWEEN = 0.3    # nghỉ khi chunk bị cắt giữa câu (dấu phẩy/gạch)
+SILENCE_SENTENCE = 0.5   # nghỉ khi chunk kết thúc câu nhưng đoạn văn còn tiếp
+SILENCE_PARA = 0.9       # nghỉ khi hết đoạn văn
+SILENCE_HEADING = 1.2    # nghỉ sau tiêu đề chương/mục
+HEADING_MARK = 2         # cờ ends_para dành riêng cho tiêu đề (truthy, khác True)
+LOUDNORM_I = -19.0       # độ to mục tiêu (LUFS tích hợp) khi xuất MP3 từng chương
+LOUDNORM_TP = -1.5       # trần true-peak (dBTP)
+LOUDNORM_LRA = 11.0
 SILENCE_CHAPTER_END = 1.5 # seconds silence cuối chapter (trước khi chapter mới bắt đầu)
 SAMPLE_RATE = 48000
 MAX_RETRIES = 3          # retries per chunk on TTS failure
@@ -640,6 +646,28 @@ def filter_foreign_text(text: str, location: str = "", quiet: bool = False) -> t
     return text, len(hits)
 
 
+_INITIAL_NAMES = {
+    "A": "a", "B": "bê", "C": "xê", "D": "đê", "E": "e", "F": "ép", "G": "giê",
+    "H": "hát", "I": "i", "J": "giây", "K": "ca", "L": "lờ", "M": "mờ", "N": "nờ",
+    "O": "o", "P": "pê", "Q": "cu", "R": "rờ", "S": "sờ", "T": "tê", "U": "u",
+    "V": "vê", "W": "vê kép", "X": "ích xì", "Y": "i dài", "Z": "dét",
+}
+# Chuỗi >= 2 chữ cái đầu có chấm đứng trước một tên riêng: "F.D.Roosevelt", "J. P. Morgan".
+_INITIALS_RUN_RE = re.compile(r"(?<![\w.])((?:[A-Z]\.\s?){2,})(?=[A-Z][a-zà-ỹ])")
+
+
+def expand_name_initials(text: str) -> str:
+    """Đọc chữ cái đầu của tên người thành tên chữ cái (bỏ dấu chấm, tránh đọc 'chấm'/'phường')."""
+    def _sub(m):
+        letters = re.findall(r"[A-Z]", m.group(1))
+        return " ".join(_initial_name(c) for c in letters) + " "
+    return _INITIALS_RUN_RE.sub(_sub, text)
+
+
+def _initial_name(c: str) -> str:
+    return _INITIAL_NAMES.get(c, c)
+
+
 def prepare_text_for_tts(
     text: str,
     slug: str = None,
@@ -656,7 +684,7 @@ def prepare_text_for_tts(
     """
     if not text:
         return ""
-    out = normalize_for_tts(text)
+    out = expand_name_initials(normalize_for_tts(text))
     eff_extra = extra_lexicon if extra_lexicon is not None else (_extra_pronounce_lexicon or None)
     out = apply_pronunciation(out, slug=slug, extra_lexicon=eff_extra)
     out = normalize_by_sea_g2p(out)
@@ -675,7 +703,7 @@ def extract_chapter_text(lines: list, start: int, end: int, include_title: bool 
     """Trích xuất text Việt thành các đoạn văn (paragraphs).
 
     Trả về list of (paragraph_text, ends_paragraph).
-    ends_paragraph=True nếu paragraph kế tiếp là heading hoặc end of chapter.
+    ends_paragraph=True với MỌI đoạn văn (ngắt đoạn thật), HEADING_MARK với tiêu đề.
     """
     raw_paras = []  # list of (text, ends_paragraph, is_heading)
     current = []
@@ -700,7 +728,7 @@ def extract_chapter_text(lines: list, start: int, end: int, include_title: bool 
             # Dòng trống → kết thúc 1 paragraph
             if current:
                 para_idx += 1
-                raw_paras.append((" ".join(current), False, False))
+                raw_paras.append((" ".join(current), True, False))
                 current = []
             continue
         if stripped.startswith("#"):
@@ -724,7 +752,7 @@ def extract_chapter_text(lines: list, start: int, end: int, include_title: bool 
                 heading = prepare_text_for_tts(heading, slug=slug, extra_lexicon=extra_lexicon)
                 heading = _clean_foreign(heading, f"{ch_label}, tiêu đề")
                 if heading:
-                    raw_paras.append((heading, False, True))
+                    raw_paras.append((heading, HEADING_MARK, True))
             continue
         # Cleanup markdown
         text = cleanup_markdown(stripped)
@@ -816,7 +844,7 @@ def _split_sentences(text: str) -> list:
     return [p.strip() for p in parts if p.strip()]
 
 
-def _ensure_sentence_ending(text: str) -> str:
+def _ensure_sentence_ending(text: str, final: bool = False) -> str:
     """Đảm bảo text kết thúc bằng dấu câu để TTS ngắt nghỉ đúng cách.
 
     Nếu text không kết thúc bằng dấu câu, thêm dấu phẩy hoặc dấu chấm.
@@ -839,11 +867,18 @@ def _ensure_sentence_ending(text: str) -> str:
     # Nếu kết thúc bằng dấu gạch ngang, giữ nguyên
     if text[-1] in "—–":
         return text
-    # Mặc định: thêm dấu phẩy để TTS ngắt nghỉ
-    return text + ","
+    # Mặc định: thêm dấu phẩy để TTS ngắt nghỉ (hết đoạn/tiêu đề thì dùng dấu chấm)
+    return text + ("." if final else ",")
 
 
-def smart_chunk(paragraphs: list, max_chars: int = MAX_CHARS) -> list:
+def _heading_ending(text: str) -> str:
+    """Tiêu đề kết bằng dấu chấm (đọc xuống giọng, rồi nghỉ dài) thay vì dấu phẩy."""
+    t = text.strip().rstrip(",;:-–— ")
+    return t if t.endswith((".", "!", "?", "…")) else t + "."
+
+
+def smart_chunk(paragraphs: list, max_chars: int = MAX_CHARS,
+                paragraph_aware: bool = False) -> list:
     """Chunk paragraphs thành các đoạn <= max_chars, ưu tiên giữ nguyên câu.
 
     paragraphs: list of (text, ends_paragraph) từ extract_chapter_text.
@@ -851,6 +886,11 @@ def smart_chunk(paragraphs: list, max_chars: int = MAX_CHARS) -> list:
     cho đến khi vượt max_chars → bắt chunk mới.
 
     Trả về list of (text, ends_paragraph).
+
+    paragraph_aware=True (dùng khi sinh audio): tiêu đề (cờ HEADING_MARK) luôn thành
+    chunk RIÊNG kết bằng dấu chấm, chunk cuối mỗi đoạn văn luôn mang cờ hết đoạn và
+    KHÔNG bị gộp với đoạn kế tiếp → ngắt nghỉ đúng chỗ. False = hành vi cũ (giữ cho
+    asr_check dựng lại chunk từ vi.md của MP3 cũ).
     """
     chunks = []
 
@@ -858,6 +898,14 @@ def smart_chunk(paragraphs: list, max_chars: int = MAX_CHARS) -> list:
         para = re.sub(r"\s+", " ", para_text).strip()
         if not para:
             continue
+        if paragraph_aware:
+            if para_section_end == HEADING_MARK and len(para) <= TTS_MAX_CHARS:
+                chunks.append((_heading_ending(para), HEADING_MARK))
+                continue
+            if para_section_end == HEADING_MARK:
+                para_section_end = False
+            else:
+                para_section_end = True   # mọi đoạn văn kết thúc ở chunk cuối của nó
 
         sentences = _split_sentences(para)
         if not sentences:
@@ -951,7 +999,9 @@ def smart_chunk(paragraphs: list, max_chars: int = MAX_CHARS) -> list:
         # Lưu chunk cuối cùng của paragraph → đánh dấu section end nếu paragraph là section end
         if current.strip():
             # Đảm bảo chunk kết thúc bằng dấu câu
-            chunks.append((_ensure_sentence_ending(current.strip()), para_section_end))
+            chunks.append((_ensure_sentence_ending(current.strip(),
+                                                   final=paragraph_aware and bool(para_section_end)),
+                           para_section_end))
 
     # Gộp các chunk NHỎ liền kề (nhất là câu hội thoại ngắn đứng riêng) để model
     # có đủ ngữ cảnh, tránh sinh lặp/hallucinate khi chunk quá ngắn. Duyệt từ đầu:
@@ -975,8 +1025,10 @@ def smart_chunk(paragraphs: list, max_chars: int = MAX_CHARS) -> list:
         c = _first_words(cur_sents[0])
         return len(p) >= 2 and len(c) >= 2 and p[0] == c[0] and (p[1] == c[1] or p[1] in c)
 
-    def _should_merge(prev, cur):
+    def _should_merge(prev, cur, prev_flag=False, cur_flag=False):
         """Quyết định có gộp chunk cur vào prev không."""
+        if paragraph_aware and (prev_flag or cur_flag == HEADING_MARK):
+            return False   # không gộp qua tiêu đề / ranh giới đoạn văn (prev đã hết đoạn)
         total = len(prev) + len(cur) + 1
         # Chunk cực ngắn → gộp kể cả khi hơi vượt max_chars (tối đa TTS_MAX_CHARS,
         # giới hạn an toàn của model) — 1 câu ngắn đứng riêng nguy hiểm hơn nhiều
@@ -989,7 +1041,7 @@ def smart_chunk(paragraphs: list, max_chars: int = MAX_CHARS) -> list:
 
     merged = []
     for text, para_end in chunks:
-        if merged and _should_merge(merged[-1][0], text):
+        if merged and _should_merge(merged[-1][0], text, merged[-1][1], para_end):
             prev_text, prev_para = merged[-1]
             merged[-1] = (prev_text + " " + text, para_end or prev_para)
         else:
@@ -1002,7 +1054,7 @@ def smart_chunk(paragraphs: list, max_chars: int = MAX_CHARS) -> list:
     while i < len(merged):
         text, para_end = merged[i]
         if (len(text) < 50 and i + 1 < len(merged)
-                and _should_merge(text, merged[i + 1][0])):
+                and _should_merge(text, merged[i + 1][0], para_end, merged[i + 1][1])):
             # Gộp text vào đầu chunk sau
             next_text, next_end = merged[i + 1]
             merged2.append((text + " " + next_text, para_end or next_end))
@@ -1092,6 +1144,21 @@ def find_nice_passage(paragraphs, min_chars=200, max_chars=800):
         passage += " " + p if passage else p
 
     return passage.strip()[:max_chars]
+
+
+_SENTENCE_END_RE = re.compile(r"[.!?…][\"'”’»)\]]*\s*$")
+
+
+def gap_after_chunk(chunk_text: str, ends_para) -> float:
+    """Khoảng nghỉ (giây) SAU một chunk, theo loại ranh giới thật:
+    tiêu đề > hết đoạn > hết câu (đoạn còn tiếp) > cắt giữa câu."""
+    if ends_para == HEADING_MARK:
+        return SILENCE_HEADING
+    if ends_para:
+        return SILENCE_PARA
+    if _SENTENCE_END_RE.search(chunk_text.rstrip()):
+        return SILENCE_SENTENCE
+    return SILENCE_BETWEEN
 
 
 def make_silence(duration, sr=SAMPLE_RATE):
@@ -1477,8 +1544,7 @@ def generate_chapter_audio(tts, voice_name, chunks, chapter_num, temperature=0.7
                 print(f"         → chọn bản tốt nhất ({attempts} lần thử): CER={best_qa['cer']:.2%}{sim_str}")
 
             dur_i = len(raw_audio[i]) / SAMPLE_RATE
-            is_sentence_end = ends_para or chunk_text.rstrip().endswith((".", "!", "?", '"', "…"))
-            gap_s = (SILENCE_PARA if is_sentence_end else SILENCE_BETWEEN) if i < len(chunks) - 1 else 0.0
+            gap_s = gap_after_chunk(chunk_text, ends_para) if i < len(chunks) - 1 else 0.0
             rec = dict(best_qa)
             rec.update({
                 "chunk_id": i,
@@ -1523,10 +1589,8 @@ def generate_chapter_audio(tts, voice_name, chunks, chapter_num, temperature=0.7
         if i < len(raw_audio) - 1:
             chunk_text = chunks[i][0]
             ends_para = chunks[i][1]
-            # Ngắt đoạn (heading/end) hoặc hết câu → nghỉ dài; cắt giữa câu → nghỉ ngắn
-            is_sentence_end = ends_para or chunk_text.rstrip().endswith((".", "!", "?", '"', "…"))
-            silence_dur = SILENCE_PARA if is_sentence_end else SILENCE_BETWEEN
-            sil = make_silence(silence_dur)
+            # Tiêu đề > hết đoạn > hết câu > cắt giữa câu (xem gap_after_chunk)
+            sil = make_silence(gap_after_chunk(chunk_text, ends_para))
             combined.append(sil)
             sample_cursor += len(sil)
     # Silence cuối chapter (tránh chuyển chapter đột ngột)
@@ -1564,9 +1628,38 @@ def _subprocess_kwargs() -> dict:
     return kwargs
 
 
+def _measure_loudnorm(ffmpeg: str, wav_path: str) -> dict | None:
+    """Lượt 1 của loudnorm hai lượt: đo độ to thật của file. None nếu không đo được."""
+    try:
+        r = subprocess.run(
+            [ffmpeg, "-hide_banner", "-nostats", "-i", wav_path, "-af",
+             f"loudnorm=I={LOUDNORM_I}:TP={LOUDNORM_TP}:LRA={LOUDNORM_LRA}:print_format=json",
+             "-f", "null", "-"],
+            timeout=600, encoding="utf-8", errors="replace", **_subprocess_kwargs())
+        m = re.search(r"\{[^{}]*\"input_i\"[^{}]*\}", r.stderr or "", re.S)
+        if not m:
+            return None
+        d = json.loads(m.group(0))
+        keys = ("input_i", "input_tp", "input_lra", "input_thresh", "target_offset")
+        vals = {k: float(d[k]) for k in keys}
+        if any(v != v or abs(v) == float("inf") for v in vals.values()):   # NaN/inf (file im lặng)
+            return None
+        return vals
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _loudnorm_filter(measured: dict) -> str:
+    return (f"loudnorm=I={LOUDNORM_I}:TP={LOUDNORM_TP}:LRA={LOUDNORM_LRA}"
+            f":measured_I={measured['input_i']}:measured_TP={measured['input_tp']}"
+            f":measured_LRA={measured['input_lra']}:measured_thresh={measured['input_thresh']}"
+            f":offset={measured['target_offset']}:linear=true")
+
+
 def convert_to_mp3(wav_path: str, keep_wav: bool = False, bitrate: str = "128k",
                    title: str = None, album: str = None, artist: str = None,
-                   track: int = None, cover_path: str = None) -> str | None:
+                   track: int = None, cover_path: str = None,
+                   loudnorm: bool = False) -> str | None:
     """Convert WAV → MP3 bằng ffmpeg nếu có, tự động nhúng Metadata ID3 & Cover Art. Trả về mp3 path hoặc None."""
     ffmpeg = _find_ffmpeg()
     if not ffmpeg:
@@ -1590,6 +1683,12 @@ def convert_to_mp3(wav_path: str, keep_wav: bool = False, bitrate: str = "128k",
         if has_cover:
             cmd += ["-i", cover_path, "-map", "0:a", "-map", "1:v"]
 
+        if loudnorm:
+            measured = _measure_loudnorm(ffmpeg, wav_path)
+            if measured:
+                cmd += ["-af", _loudnorm_filter(measured), "-ar", str(SAMPLE_RATE)]
+            else:
+                print("   ⚠️  Không đo được loudness — xuất MP3 không chuẩn hoá độ to")
         cmd += ["-codec:a", "libmp3lame", "-b:a", bitrate]
 
         if has_cover:
@@ -1892,6 +1991,8 @@ def main():
                         help="Override tên model faster-whisper (mặc định: large-v3 GPU / small CPU)")
     parser.add_argument("--out-dir", default=None,
                         help="Ghi MP3 + sidecar chXX.chunks.json ra thư mục tuỳ chỉnh (dùng thử nghiệm, không ghi đè output/books/)")
+    parser.add_argument("--no-loudnorm", action="store_true",
+                        help=f"Tắt chuẩn hoá độ to khi xuất MP3 (mặc định BẬT: {LOUDNORM_I:g} LUFS, trần {LOUDNORM_TP:g} dBTP)")
     parser.add_argument("--allow-duplicates", action="store_true",
                         help="Vẫn tạo audio dù vi.md có khối văn bản lặp lớn (mặc định: dừng để khỏi đọc lặp)")
     args = parser.parse_args()
@@ -2221,7 +2322,7 @@ def main():
             continue
 
         # Chunk
-        chunks = smart_chunk(paragraphs)
+        chunks = smart_chunk(paragraphs, paragraph_aware=True)
         if not chunks:
             print("   ⚠️  No chunks generated, skipping")
             continue
@@ -2296,7 +2397,7 @@ def main():
         album_name = os.path.basename(book_dir) if book_dir else slug
         mp3_path = convert_to_mp3(wav_path, keep_wav=args.keep_wav,
                                   bitrate=args.bitrate, title=mp3_title, album=album_name,
-                                  track=num)
+                                  track=num, loudnorm=not args.no_loudnorm)
         final_path = mp3_path if mp3_path else wav_path
         sidecar_path = write_chapter_sidecar(
             out_dir, num,
