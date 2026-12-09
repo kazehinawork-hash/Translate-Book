@@ -549,15 +549,16 @@
                         </StackPanel>
                     </Border>
 
-                    <ItemsControl x:Name="AudioBooksItemsControl" ItemsSource="{Binding OutputBooks}" Margin="4">
+                    <ItemsControl x:Name="AudioBooksItemsControl" ItemsSource="{Binding OutputBooks}" Margin="4"
+                                  SizeChanged="AudioBooksItemsControl_SizeChanged">
                         <ItemsControl.ItemsPanel>
                             <ItemsPanelTemplate>
-                                <WrapPanel/>
+                                <UniformGrid Columns="2"/>
                             </ItemsPanelTemplate>
                         </ItemsControl.ItemsPanel>
                         <ItemsControl.ItemTemplate>
                             <DataTemplate DataType="{x:Type models:BookStatus}">
-                                <ui:Card Margin="6" Width="320" Padding="14">
+                                <ui:Card Margin="6" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" VerticalContentAlignment="Top" Padding="14">
                                     <ui:Card.Style>
                                         <Style TargetType="ui:Card" BasedOn="{StaticResource InteractiveCard}">
                                             <Style.Triggers>
@@ -675,7 +676,7 @@
                                         </Grid>
 
                                         <!-- Ô nhập chương thân thiện -->
-                                        <ui:TextBox PlaceholderText="Ví dụ: 1 2 3. Để trống = tất cả"
+                                        <ui:TextBox PlaceholderText="Chương: 1 2 3 (trống = tất cả)"
                                                     Text="{Binding ChapterInput, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                                     Style="{StaticResource InteractiveTextBox}"
                                                     Margin="0,4,0,0" MinHeight="34" Height="Auto" Padding="10,5"

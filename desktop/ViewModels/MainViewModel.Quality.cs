@@ -98,6 +98,45 @@ public partial class MainViewModel
     }
 
     [RelayCommand]
+    private async Task ScanAllQaAsync()
+    {
+        if (_currentCts != null)
+        {
+            AppendLog("Đang có thao tác khác chạy, vui lòng đợi hoặc nhấn Hủy.", "warning");
+            return;
+        }
+        var confirm = MessageBox.Show(
+            "Quét ASR QA cho TẤT CẢ sách đã có audiobook (faster-whisper, GPU)." + Environment.NewLine + Environment.NewLine +
+            "⚠️ Có thể mất rất lâu (vài chục phút đến vài giờ tuỳ số sách)." + Environment.NewLine + Environment.NewLine +
+            "Bạn có muốn tiếp tục không?",
+            "Xác nhận quét toàn kho",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Question);
+        if (confirm != MessageBoxResult.Yes) return;
+
+        IsQaBusy = true;
+        BusyMessage = "Đang quét ASR QA toàn kho...";
+        _currentCts = new CancellationTokenSource();
+        var ct = _currentCts.Token;
+        AppendLog("🔎 Bắt đầu quét ASR QA toàn kho (--scan-all --has-audio-only --gpu)");
+        try
+        {
+            var ok = await _pipeline.RunAsrCheckAsync(new[] { "--scan-all", "--has-audio-only", "--gpu" }, ct);
+            AppendLog(ok ? "✅ Quét ASR QA toàn kho hoàn tất" : "[Cảnh báo] Quét toàn kho kết thúc với mã lỗi",
+                ok ? "info" : "warning");
+            await RefreshQualityDataAsync();
+        }
+        catch (OperationCanceledException) { AppendLog("Đã hủy quét ASR QA toàn kho", "warning"); }
+        catch (Exception ex) { AppendLog($"[Lỗi quét ASR QA] {ex.Message}", "error"); }
+        finally
+        {
+            IsQaBusy = false;
+            BusyMessage = "";
+            _currentCts = null;
+        }
+    }
+
+    [RelayCommand]
     private async Task ScanBookQaAsync(QaBookSummary? book)
     {
         book ??= SelectedQaBook;

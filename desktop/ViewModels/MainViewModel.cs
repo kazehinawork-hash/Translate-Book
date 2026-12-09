@@ -189,6 +189,8 @@ public partial class MainViewModel : ObservableObject
 
     public bool IsLoadingBooks { get; private set; }
     public bool HasLoadedBooksOnce { get; private set; }
+    /// <summary>Phát sau mỗi lần nạp xong danh sách sách (dùng để tự chọn tab phù hợp).</summary>
+    public event Action? BooksLoaded;
 
     /// <summary>Structured log entries so the UI can color and filter them.</summary>
     public readonly record struct LogEntry(string Text, string Level);
@@ -606,6 +608,7 @@ public partial class MainViewModel : ObservableObject
             AudioBooksCount = OutputBooks.Count(b => b.Mp3Count > 0);
             TotalBooksCount = InputBooks.Count + OutputBooks.Count;
             HasLoadedBooksOnce = true;
+            BooksLoaded?.Invoke();
 
             // Ước tính tổng số từ đã dịch (background I/O)
             TotalTranslatedWords = await Task.Run(() =>

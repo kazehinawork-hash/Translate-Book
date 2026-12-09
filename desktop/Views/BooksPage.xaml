@@ -69,16 +69,6 @@
                     </StackPanel>
                 </Border>
 
-                <!-- Chip 4: GPU VieNeu-TTS -->
-                <Border Padding="10,5" Margin="0,2,0,2" CornerRadius="12"
-                        Background="{DynamicResource ChipGpuBg}"
-                        BorderBrush="{DynamicResource ChipGpuBorder}" BorderThickness="1"
-                        ToolTip="Tốc độ xử lý của engine VieNeu-TTS v3 Turbo với GPU RTX">
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <ui:SymbolIcon Symbol="Flash24" FontSize="13" Foreground="#00F0FF" Margin="0,0,5,0"/>
-                        <TextBlock Text="{Binding GpuPerformanceText}" FontSize="11.5" FontWeight="SemiBold" Foreground="#00F0FF"/>
-                    </StackPanel>
-                </Border>
             </WrapPanel>
 
             <Button Grid.Column="2" Width="36" Height="36"

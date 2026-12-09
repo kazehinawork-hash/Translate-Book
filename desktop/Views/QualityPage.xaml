@@ -54,6 +54,15 @@
                         <TextBlock Text="Kiểm lặp toàn kho" VerticalAlignment="Center"/>
                     </StackPanel>
                 </Button>
+                <Button Height="32" Padding="12,0" FontSize="11.5" Margin="0,0,8,0"
+                        Style="{StaticResource GlassPlainButton}"
+                        ToolTip="Chạy asr_check.py --scan-all --has-audio-only --gpu (rất lâu)"
+                        Command="{Binding ScanAllQaCommand}">
+                    <StackPanel Orientation="Horizontal">
+                        <ui:SymbolIcon Symbol="Headphones24" FontSize="14" Margin="0,0,6,0" Foreground="#00F0FF"/>
+                        <TextBlock Text="Quét ASR toàn kho" VerticalAlignment="Center"/>
+                    </StackPanel>
+                </Button>
                 <Button Width="34" Height="34"
                         ToolTip="Nạp lại báo cáo QA từ đĩa"
                         Style="{StaticResource GlassIconButton}"
@@ -80,10 +89,15 @@
                            Foreground="{DynamicResource TextFillColorPrimaryBrush}" HorizontalAlignment="Center" Margin="0,0,0,8"/>
                 <TextBlock TextWrapping="Wrap" TextAlignment="Center" FontSize="12.5"
                            Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,14"
-                           Text="Chạy 'asr_check.py --scan --gpu' hoặc 'asr_check.py --scan-all --gpu' để tạo báo cáo trong working/qa_audio/."/>
-                <Button Content="Nạp lại dữ liệu" Padding="16,7" HorizontalAlignment="Center"
-                        Style="{StaticResource GlassPlainButton}"
-                        Command="{Binding RefreshQualityDataCommand}"/>
+                           Text="Bấm 'Quét ASR toàn kho' để tạo báo cáo (lưu ở working/qa_audio/), hoặc nạp lại nếu bạn vừa chạy bằng dòng lệnh."/>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                    <Button Content="Quét ASR toàn kho" Padding="16,7" Margin="0,0,8,0"
+                            Style="{StaticResource GlassPlainButton}"
+                            Command="{Binding ScanAllQaCommand}"/>
+                    <Button Content="Nạp lại dữ liệu" Padding="16,7"
+                            Style="{StaticResource GlassPlainButton}"
+                            Command="{Binding RefreshQualityDataCommand}"/>
+                </StackPanel>
             </StackPanel>
         </Border>
 
@@ -116,8 +130,11 @@
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="Sách" Binding="{Binding Title}" Width="1.5*" MinWidth="110"
                                             ElementStyle="{StaticResource EllipsisCellStyle}"/>
-                        <DataGridTextColumn Header="Slug" Binding="{Binding Slug}" Width="1.0*" MinWidth="78"
-                                            ElementStyle="{StaticResource EllipsisCellStyle}"/>
+                        <DataGridTextColumn Binding="{Binding FreshnessDisplay}" Width="64" MinWidth="60">
+                            <DataGridTextColumn.Header>
+                                <TextBlock Text="Báo cáo" ToolTip="'Cũ' = audiobook có MP3 mới hơn báo cáo QA → nên quét lại"/>
+                            </DataGridTextColumn.Header>
+                        </DataGridTextColumn>
                         <DataGridTextColumn Binding="{Binding ScanProgressDisplay}" Width="78" MinWidth="74">
                             <DataGridTextColumn.Header>
                                 <TextBlock Text="Quét/MP3" ToolTip="Số chương đã có báo cáo QA (working/qa_audio) / Tổng số file MP3 trong audiobook/"/>
@@ -173,6 +190,12 @@
                                        TextTrimming="CharacterEllipsis"
                                        ToolTip="{Binding SelectedQaBook.Title}"
                                        FontSize="13" FontWeight="Bold" Foreground="{DynamicResource AccentFillColorDefaultBrush}" VerticalAlignment="Center"/>
+                            <Border Margin="8,0,0,0" Padding="7,2" CornerRadius="8" Background="#25FFB74D"
+                                    ToolTip="Audiobook có MP3 mới hơn báo cáo QA — số liệu bên dưới là của audio cũ. Bấm 'Quét sách này' để cập nhật."
+                                    VerticalAlignment="Center"
+                                    Visibility="{Binding SelectedQaBook.ReportOutdated, Converter={StaticResource BoolToVisibilityConverter}}">
+                                <TextBlock Text="⚠️ Báo cáo cũ hơn audio" FontSize="11" Foreground="#FFB74D"/>
+                            </Border>
                         </StackPanel>
 
                         <WrapPanel Grid.Column="1" VerticalAlignment="Center">

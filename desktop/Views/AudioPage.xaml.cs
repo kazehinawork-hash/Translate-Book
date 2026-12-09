@@ -96,4 +96,16 @@ public partial class AudioPage : Page
         if (DataContext is ViewModels.MainViewModel vm)
             vm.AudioOutDir = "";
     }
+
+    /// <summary>Số cột thẻ sách theo độ rộng: &lt;560 → 1, &lt;900 → 2, còn lại 3.</summary>
+    private void AudioBooksItemsControl_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (!e.WidthChanged) return;
+        int cols = e.NewSize.Width < 560 ? 1 : (e.NewSize.Width < 900 ? 2 : 3);
+        if (AudioBooksItemsControl.Tag is int cur && cur == cols) return;
+        AudioBooksItemsControl.Tag = cols;
+        var panel = new FrameworkElementFactory(typeof(System.Windows.Controls.Primitives.UniformGrid));
+        panel.SetValue(System.Windows.Controls.Primitives.UniformGrid.ColumnsProperty, cols);
+        AudioBooksItemsControl.ItemsPanel = new ItemsPanelTemplate(panel);
+    }
 }
