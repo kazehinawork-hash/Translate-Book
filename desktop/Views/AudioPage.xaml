@@ -206,13 +206,13 @@
                     <WrapPanel VerticalAlignment="Center">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,14,4">
                             <ui:SymbolIcon Symbol="Settings24" FontSize="16" Margin="0,0,6,0" Foreground="{DynamicResource AccentFillColorDefaultBrush}"/>
-                            <TextBlock Text="Cấu hình Audiobook (VieNeu-TTS Turbo)" FontSize="14" FontWeight="Bold"
+                            <TextBlock Text="Cấu hình chung" FontSize="14" FontWeight="Bold"
                                        Foreground="{DynamicResource TextFillColorPrimaryBrush}" VerticalAlignment="Center"/>
                         </StackPanel>
                         <Border Background="{DynamicResource GlassElementBackgroundBrush}"
                                 BorderBrush="{DynamicResource GlassElementBorderBrush}" BorderThickness="0.3,0.3,0.3,1"
                                 CornerRadius="8" Padding="10,4" Margin="0,0,6,4">
-                            <CheckBox Content="GPU RTX (--gpu)" IsChecked="{Binding AudioUseGpu}" FontSize="11.5" FontWeight="SemiBold"/>
+                            <CheckBox Content="GPU RTX" IsChecked="{Binding AudioUseGpu}" FontSize="11.5" FontWeight="SemiBold"/>
                         </Border>
                         <Border Background="{DynamicResource GlassElementBackgroundBrush}"
                                 BorderBrush="{DynamicResource GlassElementBorderBrush}" BorderThickness="0.3,0.3,0.3,1"
@@ -231,7 +231,7 @@
                 </Border>
 
                 <!-- Nhóm 1: Giọng đọc (Quản lý giọng + Clone giọng mới) -->
-                <Expander Header="🎙️ Giọng đọc (Chọn, đặt giọng chính &amp; clone giọng mới)" IsExpanded="True"
+                <Expander Header="🎙️ Giọng đọc" IsExpanded="True"
                           Margin="0,0,0,8" FontSize="12.5" FontWeight="SemiBold">
                     <Grid Margin="0,8,0,0">
                         <Grid.ColumnDefinitions>
@@ -260,15 +260,15 @@
 
                                 <DockPanel LastChildFill="True" Margin="0,0,0,8">
                                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                                        <Button Content="Đặt làm giọng chính" FontSize="11" Height="30" Padding="8,0" Margin="4,0,3,0"
+                                        <Button Content="Đặt chính" FontSize="11" Height="30" Padding="8,0" Margin="4,0,3,0"
                                                 ToolTip="Ghi vào core/voices/active.json làm giọng mặc định của hệ thống"
                                                 Style="{StaticResource GlassPlainButton}" Command="{Binding SetActiveVoiceCommand}"/>
                                         <Button Width="30" Height="30" Style="{StaticResource GlassIconButton}" Margin="0,0,2,0"
-                                                ToolTip="Phát nhanh file mẫu gốc có sẵn" Command="{Binding PlayReferenceVoiceCommand}">
-                                            <ui:SymbolIcon Symbol="Speaker224" FontSize="13" Foreground="{DynamicResource AccentFillColorDefaultBrush}"/>
+                                                ToolTip="Nghe file mẫu gốc (audio dùng để clone)" Command="{Binding PlayReferenceVoiceCommand}">
+                                            <ui:SymbolIcon Symbol="Mic24" FontSize="13" Foreground="{DynamicResource AccentFillColorDefaultBrush}"/>
                                         </Button>
                                         <Button Width="30" Height="30" Style="{StaticResource GlassIconButton}"
-                                                ToolTip="Tạo và nghe thử câu mẫu tùy chỉnh" Command="{Binding PreviewVoiceCommand}">
+                                                ToolTip="Đọc thử câu bên dưới bằng giọng đang chọn" Command="{Binding PreviewVoiceCommand}">
                                             <ui:SymbolIcon Symbol="Play24" FontSize="13" Foreground="#00F0FF"/>
                                         </Button>
                                     </StackPanel>
@@ -281,6 +281,57 @@
                                             Padding="10,5" FontSize="11.5" VerticalContentAlignment="Center"
                                             PlaceholderText="Nhập câu đọc thử giọng..."
                                             Text="{Binding VoicePreviewText, UpdateSourceTrigger=PropertyChanged}"/>
+
+                                <!-- Đổi tên / xoá giọng -->
+                                <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                                    <Button Content="Đổi tên" FontSize="11" Height="28" Padding="10,0" Margin="0,0,6,0"
+                                            Style="{StaticResource GlassPlainButton}" Command="{Binding BeginRenameVoiceCommand}"
+                                            ToolTip="Đổi tên giọng đang chọn"/>
+                                    <Button Content="Xoá giọng" FontSize="11" Height="28" Padding="10,0"
+                                            Style="{StaticResource GlassPlainButton}" Command="{Binding DeleteVoiceCommand}"
+                                            ToolTip="Xoá giọng đang chọn (không xoá được giọng chính)"/>
+                                </StackPanel>
+                                <DockPanel Margin="0,8,0,0" LastChildFill="True"
+                                           Visibility="{Binding IsRenamingVoice, Converter={StaticResource BoolToVisibilityConverter}}">
+                                    <Button DockPanel.Dock="Right" Content="Huỷ" FontSize="11" Height="30" Padding="8,0" Margin="4,0,0,0"
+                                            Style="{StaticResource GlassPlainButton}" Command="{Binding CancelRenameVoiceCommand}"/>
+                                    <Button DockPanel.Dock="Right" Content="Lưu" FontSize="11" Height="30" Padding="8,0" Margin="4,0,0,0"
+                                            Style="{StaticResource GlassPlainButton}" Command="{Binding ConfirmRenameVoiceCommand}"/>
+                                    <ui:TextBox Style="{StaticResource InteractiveTextBox}" MinHeight="30" Height="Auto"
+                                                Padding="10,4" FontSize="11.5" VerticalContentAlignment="Center"
+                                                PlaceholderText="Tên mới (chữ thường, không dấu)..."
+                                                Text="{Binding RenameVoiceText, UpdateSourceTrigger=PropertyChanged}"/>
+                                </DockPanel>
+
+                                <!-- Các đoạn ứng viên khi clone (nghe thử & chọn lại) -->
+                                <StackPanel Margin="0,10,0,0"
+                                            Visibility="{Binding HasVoiceCandidates, Converter={StaticResource BoolToVisibilityConverter}}">
+                                    <TextBlock Text="Đoạn mẫu đã thử khi clone (nghe rồi chọn lại nếu muốn):" FontSize="11" TextWrapping="Wrap"
+                                               Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,4"/>
+                                    <ItemsControl ItemsSource="{Binding VoiceCandidates}">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <DockPanel Margin="0,0,0,4" LastChildFill="True">
+                                                    <Button DockPanel.Dock="Right" Content="Dùng" ToolTip="Dùng đoạn này làm mẫu giọng" FontSize="10.5" Height="26" Padding="10,0" Margin="4,0,0,0"
+                                                            Style="{StaticResource GlassPlainButton}"
+                                                            Command="{Binding DataContext.UseVoiceCandidateCommand, RelativeSource={RelativeSource AncestorType=Page}}"
+                                                            CommandParameter="{Binding}"/>
+                                                    <Button DockPanel.Dock="Left" Width="26" Height="26" Style="{StaticResource GlassIconButton}" Margin="0,0,6,0"
+                                                            ToolTip="Nghe thử đoạn này"
+                                                            Command="{Binding DataContext.PlayVoiceCandidateCommand, RelativeSource={RelativeSource AncestorType=Page}}"
+                                                            CommandParameter="{Binding}">
+                                                        <ui:SymbolIcon Symbol="Play24" FontSize="12" Foreground="#00F0FF"/>
+                                                    </Button>
+                                                    <TextBlock VerticalAlignment="Center" FontSize="11.5"
+                                                               Foreground="{DynamicResource TextFillColorPrimaryBrush}">
+                                                        <Run Text="{Binding Label, Mode=OneWay}"/>
+                                                        <Run Text="{Binding CurrentMark, Mode=OneWay}" Foreground="{DynamicResource AccentFillColorDefaultBrush}" FontWeight="SemiBold"/>
+                                                    </TextBlock>
+                                                </DockPanel>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </StackPanel>
                             </StackPanel>
                         </Border>
 
@@ -299,7 +350,7 @@
                                     <Border DockPanel.Dock="Right" Background="{DynamicResource GlassElementBackgroundBrush}"
                                             BorderBrush="{DynamicResource GlassElementBorderBrush}" BorderThickness="0.3"
                                             CornerRadius="4" Padding="6,1">
-                                        <TextBlock Text="3-8s audio" FontSize="10.5" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                        <TextBlock Text="tự chọn đoạn 3–8s" FontSize="10.5" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
                                     </Border>
                                 </DockPanel>
 
@@ -319,6 +370,18 @@
                                     </ComboBox>
                                 </Grid>
 
+                                <DockPanel LastChildFill="True" Margin="0,0,0,8">
+                                    <Button DockPanel.Dock="Right" Content="Duyệt…" Height="34" Padding="10,0" FontSize="11" Margin="6,0,0,0"
+                                            Style="{StaticResource GlassPlainButton}" Click="BrowseVoiceSource_Click"
+                                            ToolTip="Chọn file MP3/WAV có giọng đọc sạch để clone"/>
+                                    <ui:TextBox Style="{StaticResource InteractiveTextBox}" MinHeight="34" Height="Auto"
+                                                Padding="10,5" FontSize="11.5" VerticalContentAlignment="Center" PlaceholderText="File audio nguồn (MP3/WAV)..."
+                                                Text="{Binding VoiceSourcePath, UpdateSourceTrigger=PropertyChanged}"/>
+                                </DockPanel>
+                                <CheckBox Content="Tách nhạc nền (Demucs)" FontSize="11.5" Margin="0,0,0,8"
+                                          IsChecked="{Binding VoiceSeparate}"
+                                          ToolTip="Bật nếu file nguồn có nhạc nền (chậm hơn); tắt nếu giọng đã sạch"/>
+
                                 <DockPanel LastChildFill="True">
                                     <Button DockPanel.Dock="Right" Content="Trích xuất" Height="34" Padding="10,0" FontSize="11" Margin="6,0,0,0"
                                             Style="{StaticResource GlassPlainButton}" Command="{Binding ExtractVoiceCommand}"/>
@@ -332,7 +395,7 @@
                 </Expander>
 
                 <!-- Nhóm 2: Sinh âm thanh -->
-                <Expander Header="🔊 Sinh âm thanh (Temperature, Top-K, MP3, Batch, Nhạc nền, Denoise)" IsExpanded="True"
+                <Expander Header="🔊 Sinh âm thanh" IsExpanded="True"
                           Margin="0,0,0,8" FontSize="12.5" FontWeight="SemiBold">
                     <WrapPanel VerticalAlignment="Center" Margin="0,8,0,0">
                         <StackPanel Margin="0,0,12,8">
@@ -375,7 +438,7 @@
                                           ToolTip="Chuẩn: 0.15 (nhạc lofi êm dịu dưới giọng đọc)"/>
                         </StackPanel>
                         <StackPanel Margin="0,0,12,8">
-                            <TextBlock Text="Khử nhiễu mẫu (--ref-denoise)" FontSize="11.5"
+                            <TextBlock Text="Khử nhiễu mẫu" FontSize="11.5"
                                        Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,4"/>
                             <ComboBox Width="110" Height="30" FontSize="11.5"
                                       ItemsSource="{Binding RefDenoiseOptions}"
@@ -386,19 +449,19 @@
                         <WrapPanel Margin="0,0,0,8" VerticalAlignment="Bottom">
                             <CheckBox Content="Đọc tiêu đề" IsChecked="{Binding AudioReadTitles}" FontSize="11.5" Margin="0,0,10,6"/>
                             <CheckBox Content="Gộp 1 MP3" IsChecked="{Binding AudioMergeChapters}" FontSize="11.5" Margin="0,0,10,6"/>
-                            <CheckBox Content="Tạo lại (--force)" IsChecked="{Binding AudioForceRegenerate}" FontSize="11.5" Margin="0,0,0,6"/>
+                            <CheckBox Content="Tạo lại (ghi đè)" IsChecked="{Binding AudioForceRegenerate}" FontSize="11.5" Margin="0,0,0,6"/>
                         </WrapPanel>
                     </WrapPanel>
                 </Expander>
 
                 <!-- Nhóm 3: Kiểm tra chất lượng ASR -->
-                <Expander Header="🛡️ Kiểm tra chất lượng ASR (--asr-check, ngưỡng CER, thử lại)" IsExpanded="False"
+                <Expander Header="🛡️ Tự kiểm ASR" IsExpanded="False"
                           Margin="0,0,0,8" FontSize="12.5" FontWeight="SemiBold">
                     <WrapPanel VerticalAlignment="Center" Margin="0,8,0,0">
                         <Border Background="{DynamicResource GlassElementBackgroundBrush}"
                                 BorderBrush="{DynamicResource GlassElementBorderBrush}" BorderThickness="0.3,0.3,0.3,1"
-                                CornerRadius="8" Padding="10,4" Margin="0,14,12,6" VerticalAlignment="Center">
-                            <CheckBox Content="Tự kiểm ASR (--asr-check)" IsChecked="{Binding AudioAsrCheck}"
+                                CornerRadius="8" Padding="10,4" Margin="0,0,12,6" VerticalAlignment="Bottom">
+                            <CheckBox Content="Tự kiểm ASR" IsChecked="{Binding AudioAsrCheck}"
                                       FontSize="11.5" FontWeight="SemiBold"
                                       ToolTip="Dùng faster-whisper kiểm tra từng chunk và sinh lại nếu vượt ngưỡng CER (tốn thêm thời gian)"/>
                         </Border>
@@ -422,7 +485,7 @@
                 </Expander>
 
                 <!-- Nhóm 4: Nâng cao / Thử nghiệm -->
-                <Expander Header="⚙️ Nâng cao / Thử nghiệm (Model LoRA &amp; --out-dir)" IsExpanded="False"
+                <Expander Header="⚙️ Thử nghiệm (Model LoRA, thư mục xuất)" IsExpanded="False"
                           FontSize="12.5" FontWeight="SemiBold">
                     <StackPanel Margin="0,8,0,0">
                         <StackPanel Margin="0,0,12,8" Visibility="{Binding IsModelDirSupported, Converter={StaticResource BoolToVisibilityConverter}}">
@@ -437,13 +500,8 @@
                             </StackPanel>
                         </StackPanel>
 
-                        <TextBlock Text="Model LoRA (--model-dir): chưa hỗ trợ trong script hiện tại"
-                                   FontSize="10.5" FontStyle="Italic" Margin="0,0,0,8"
-                                   Foreground="{DynamicResource TextFillColorTertiaryBrush}"
-                                   Visibility="{Binding IsModelDirSupported, Converter={StaticResource InverseBoolToVisibilityConverter}}"/>
-
-                        <WrapPanel VerticalAlignment="Center">
-                            <TextBlock Text="Xuất ra thư mục khác (--out-dir):" VerticalAlignment="Center" FontSize="11.5" Margin="0,0,8,4"/>
+                                                <WrapPanel VerticalAlignment="Center">
+                            <TextBlock Text="Xuất ra thư mục khác:" VerticalAlignment="Center" FontSize="11.5" Margin="0,0,8,4"/>
                             <ui:TextBox Width="300" Height="32" FontSize="11" Margin="0,0,6,4"
                                         PlaceholderText="Để trống = xuất vào output/books/&lt;tên&gt;/audiobook/"
                                         Text="{Binding AudioOutDir, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"

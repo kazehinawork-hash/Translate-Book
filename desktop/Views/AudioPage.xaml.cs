@@ -43,6 +43,18 @@ public partial class AudioPage : Page
         }
     }
 
+    private void BrowseVoiceSource_Click(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is not ViewModels.MainViewModel vm) return;
+        var dlg = new OpenFileDialog
+        {
+            Title = "Chọn file audio nguồn để clone giọng",
+            Filter = "Audio (*.mp3;*.wav;*.m4a;*.flac)|*.mp3;*.wav;*.m4a;*.flac|Tất cả|*.*",
+        };
+        if (dlg.ShowDialog() == true)
+            vm.VoiceSourcePath = dlg.FileName;
+    }
+
     private void Vm_PropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(ViewModels.MainViewModel.SelectedAudioBook))

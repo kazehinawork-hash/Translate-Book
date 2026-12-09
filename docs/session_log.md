@@ -1154,3 +1154,9 @@
 - Sinh 43 chương bằng code mới (`--asr-check`, GPU) vào working/tmp/dnt_new: 342 phút, 61 phút chạy, 0 đoạn nghi vấn, CER TB ~1–4%.
 - Đã thay vào output/books/Đắc Nhân Tâm.../audiobook; bản cũ ở working/_archive/dac-nhan-tam_audiobook_before_new_20261209.
 - Còn dở: chưa nghe thử quãng nghỉ/độ to; chưa chạy --scan độc lập; Rung Na-uy resume từ ch18; audio Vãn Tình cũ so với vi.md đã dedup.
+
+## 2026-12-09 — lần 13: UI clone giọng (chọn file nguồn, ứng viên, đổi tên/xoá) + dọn tab Nâng cao
+- `manage_voice.py`: sửa lỗi relpath khác ổ đĩa (`_source_for_metadata`), thêm lệnh `rename`, `delete` xoá cả mẫu ứng viên.
+- Desktop: ô chọn file nguồn + Duyệt, checkbox Demucs, danh sách đoạn ứng viên (nghe ▶ / Dùng), Đổi tên, Xoá giọng; rút gọn tab Nâng cao; preview: rút font còn 3, khoá chọn độ rộng ở chế độ split.
+- Test: thêm 2 test audio (cross-drive, rename/delete). Build Debug 0 lỗi/0 cảnh báo.
+- Còn dở: chưa thử sống Đổi tên/Xoá/Dùng trên giọng thật; 1 test desktop lỗi sẵn (AudioPlayerService_PeriodicTick).
