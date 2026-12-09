@@ -61,6 +61,9 @@ public sealed class QaBookSummary
     public int LightErrorCount { get; init; }
     public int AsrGapCount { get; init; }
     public int RegenRecommendedCount { get; init; }
+    /// <summary>Có MP3 mới hơn báo cáo QA → số liệu có thể không còn đúng với audio hiện tại.</summary>
+    public bool ReportOutdated { get; init; }
+    public string FreshnessDisplay => ReportOutdated ? "⚠️ Cũ" : "✓ Mới";
     public List<QaChapterReport> Chapters { get; init; } = new();
 
     public string CerDisplay => RealReadingCer.HasValue ? $"{RealReadingCer.Value * 100:0.00}%" : "-";
@@ -152,8 +155,23 @@ public static partial class QaReportService
                     : validCerChapters.Average(c => c.AvgCer);
             }
 
+            bool outdated = false;
+            try
+            {
+                if (!string.IsNullOrEmpty(audioDir) && Directory.Exists(audioDir))
+                {
+                    var newestReport = chapterFiles.Max(f => File.GetLastWriteTimeUtc(f));
+                    var newestMp3 = Directory.GetFiles(audioDir, "ch*.mp3")
+                        .Select(f => File.GetLastWriteTimeUtc(f))
+                        .DefaultIfEmpty(DateTime.MinValue).Max();
+                    outdated = newestMp3 > newestReport;
+                }
+            }
+            catch { /* không xác định được thì coi như mới */ }
+
             results.Add(new QaBookSummary
             {
+                ReportOutdated = outdated,
                 Slug = slug,
                 Title = !string.IsNullOrWhiteSpace(metaInfo.Title) ? metaInfo.Title! : slug,
                 BookDir = metaInfo.BookDir ?? "",

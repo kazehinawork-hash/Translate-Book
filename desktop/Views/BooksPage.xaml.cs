@@ -20,6 +20,7 @@ public partial class BooksPage : Page
     private void BooksPage_Unloaded(object sender, RoutedEventArgs e)
     {
         ViewModels.MainViewModel.GlobalSearchQueryChanged -= OnGlobalSearchQueryChanged;
+        if (DataContext is ViewModels.MainViewModel vm) vm.BooksLoaded -= OnBooksLoaded;
     }
 
     private void Page_Loaded(object sender, RoutedEventArgs e)
@@ -47,7 +48,27 @@ public partial class BooksPage : Page
                 vm.LoadBooksSafe();
             }
             ApplySearchFilter(vm.GlobalSearchQuery ?? "");
+            vm.BooksLoaded -= OnBooksLoaded;
+            vm.BooksLoaded += OnBooksLoaded;
+            if (vm.HasLoadedBooksOnce) OnBooksLoaded();
         }
+    }
+
+    private bool _autoPickedTab;
+
+    /// <summary>Input rỗng mà đã có sách đã dịch → mở sẵn tab Output cho đỡ phải bấm.</summary>
+    private void OnBooksLoaded()
+    {
+        Dispatcher.Invoke(() =>
+        {
+            if (_autoPickedTab || DataContext is not ViewModels.MainViewModel vm) return;
+            _autoPickedTab = true;
+            if (vm.InputBooks.Count == 0 && vm.OutputBooks.Count > 0 && TabOutput != null)
+            {
+                TabOutput.IsChecked = true;
+                TabOutput_Click(TabOutput, new RoutedEventArgs());
+            }
+        });
     }
 
     private static int ComputeOutputColumns(double width)
