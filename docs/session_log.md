@@ -685,3 +685,18 @@
 
 ### Git
 - Nhánh fix/audio-xml-filter, PR merge vào main.
+
+
+## 2026-12-09 — lần 16: thử nghiệm MinerU 4.4.1, nâng wrapper extract
+
+### Đã làm
+- Thử MinerU 4.4.1 (venv tạm) trên PDF ZH 20 trang (RTX 3060, DirectML): flash 25s / basic 63s / standard 197s lần đầu (58s khi nóng). flash≈basic nhưng mất dấu câu/chữ ('。', 'một'); standard sửa các lỗi đó. Ảnh scan: basic ≈ standard (8s vs 11s/trang).
+- Phát hiện: MinerU 3.4.4 trong `.venv` đang HỎNG (`huggingface-hub 1.26` xung đột `transformers 4.57`) — chưa sửa vì đã chuyển sang 4.x.
+- `mineru_extract.py`: ưu tiên `mineru-kit parse -f zip` (venv `working/venv-mineru4`, env `MINERU_KIT`), thêm `--tier` (mặc định standard), `--pages`, `--legacy`; ghi raw.md + `images/` cạnh raw.md. Chạy thử end-to-end + QC OK.
+- Đã xoá file tạm `working/tmp/mu4`.
+
+### Còn dở
+- Chưa thử sách PDF dài/scan thật; chưa có test tự động; chưa commit.
+
+### Git
+- Chưa commit (sửa `scripts/extract/mineru_extract.py`, `AGENTS.md`, docs).

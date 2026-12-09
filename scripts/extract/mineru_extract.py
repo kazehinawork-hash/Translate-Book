@@ -92,6 +92,55 @@ def verify_mineru_args(mineru_path: str) -> tuple[bool, str]:
         return False, f"Lỗi khi verify: {e}"
 
 
+def tim_mineru_kit() -> str | None:
+    """Tìm `mineru-kit` (MinerU 4.x): env MINERU_KIT > working/venv-mineru4 > PATH."""
+    env = os.environ.get('MINERU_KIT')
+    if env and Path(env).exists():
+        return env
+    root = Path(__file__).resolve().parents[2]
+    cand = root / 'working' / 'venv-mineru4' / 'Scripts' / 'mineru-kit.exe'
+    if cand.exists():
+        return str(cand)
+    return shutil.which('mineru-kit')
+
+
+def chay_mineru4(kit: str, args) -> None:
+    """Trích xuất bằng MinerU 4.x: `mineru-kit parse -f zip` -> raw.md + images/ cạnh raw.md.
+
+    Đo thực tế (PDF ZH 20 trang): tier standard sửa các lỗi mất dấu câu/chữ của flash/basic
+    (vd mất '。', 'một'); ảnh scan thì basic ~ standard. Mặc định standard.
+    """
+    import tempfile
+    import zipfile
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=str(args.output.parent)) as tmp:
+        zip_path = Path(tmp) / 'out.zip'
+        cmd = [kit, 'parse', str(args.input.absolute()), '-o', str(zip_path),
+               '-f', 'zip', '--tier', args.tier, '--ocr-mode', args.method]
+        if args.pages:
+            cmd.extend(['--pages', args.pages])
+        print(f"Chạy (MinerU 4.x): {' '.join(cmd)}")
+        env = dict(os.environ, PYTHONIOENCODING='utf-8')
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace', env=env)
+        if r.returncode != 0 or not zip_path.exists():
+            print(f"[LỖI] mineru-kit thất bại (exit {r.returncode})", file=sys.stderr)
+            print((r.stderr or r.stdout)[-1500:], file=sys.stderr)
+            sys.exit(1)
+        with zipfile.ZipFile(zip_path) as z:
+            md_name = 'markdown.md' if 'markdown.md' in z.namelist() else next(
+                (n for n in z.namelist() if n.endswith('.md')), None)
+            if not md_name:
+                print("[LỖI] zip không có file .md", file=sys.stderr)
+                sys.exit(1)
+            args.output.write_bytes(z.read(md_name))
+            img_dir = args.output.parent / 'images'
+            for n in z.namelist():
+                if n.startswith('images/') and not n.endswith('/'):
+                    img_dir.mkdir(exist_ok=True)
+                    (img_dir / Path(n).name).write_bytes(z.read(n))
+    print(f"✓ MinerU 4.x hoàn thành (tier={args.tier}) -> {args.output}")
+
+
 def main():
     setup_encoding()
     parser = argparse.ArgumentParser(
@@ -108,13 +157,26 @@ def main():
     parser.add_argument('--no-parse-equation', dest='parse_equation', action='store_false', help='Tắt parse công thức toán')
     parser.add_argument('--server', type=str, default=None, help='MinerU server URL (nếu dùng remote)')
     parser.add_argument('--backend', type=str, default='pipeline', help='Backend: pipeline, hybrid-engine, vlm-http-client, ... (mặc định: pipeline)')
+    parser.add_argument('--tier', type=str, default='standard', choices=['flash', 'basic', 'standard', 'advanced'],
+                        help='MinerU 4.x: mức phân tích (mặc định standard; flash/basic mất dấu câu ở PDF có chữ)')
+    parser.add_argument('--pages', type=str, default=None, help="MinerU 4.x: trang PDF, vd '1-5,8' hoặc 'r3-r1'")
+    parser.add_argument('--legacy', action='store_true', help='Ép dùng MinerU 3.x (mineru -p ...)')
     # === NEW: --device flag for GPU/CPU auto-detect ===
     parser.add_argument('--device', type=str, default='auto', choices=['auto', 'cuda', 'cpu'],
                         help='Thiết bị chạy: auto (tự phát hiện), cuda, cpu (mặc định: auto)')
 
     args = parser.parse_args()
 
-    # Kiểm tra MinerU
+    # MinerU 4.x (ưu tiên nếu có mineru-kit)
+    kit = tim_mineru_kit()
+    if kit and not args.legacy:
+        if not args.input.exists():
+            print(f"[LỖI] File không tồn tại: {args.input}", file=sys.stderr)
+            sys.exit(1)
+        chay_mineru4(kit, args)
+        return
+
+    # Kiểm tra MinerU (3.x legacy)
     mineru_path = kiem_tra_mineru()
     if not mineru_path:
         print("[LỖI] Không tìm thấy MinerU CLI.", file=sys.stderr)
