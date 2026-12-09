@@ -671,3 +671,17 @@
 
 ### Git
 - Nhánh feat/audio-chunking-ui-motion, PR merge vào main.
+
+
+## 2026-12-09 — lần 15: lọc XML rác, file phát âm per-book, tạo lại audio Babylon
+
+### Đã làm
+- `audiobook_long.py`: `extract_chapter_text` bỏ dòng `xml version=...` (rác từ EPUB) khỏi văn bản đọc.
+- Dữ liệu (ngoài git): làm sạch vi.md Babylon + Rừng Na-uy (XML, chữ dính "ôngArkad"); tạo `working/profile/<slug>-pronunciation.json` cho 2 sách; tạo lại audio Babylon 8 chương (229 phút, ASR CER 1,5–3,3%).
+- Đo nhịp nghỉ so giọng người thật (`core/Ke_chuyen.mp3`): tốc độ 202 vs 203 từ/phút, nghỉ sau dấu chấm 430 vs 390 ms → không đổi hằng số nghỉ.
+
+### Còn dở
+- Chưa nghe thử độ tự nhiên; Rừng Na-uy chưa tạo lại audio; vi.md các sách ZH khác còn dòng XML; chưa có test cho bộ lọc XML.
+
+### Git
+- Nhánh fix/audio-xml-filter, PR merge vào main.

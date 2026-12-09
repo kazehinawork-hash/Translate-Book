@@ -820,6 +820,9 @@ def extract_chapter_text(lines: list, start: int, end: int, include_title: bool 
             continue
         if re.match(r"^</?[a-zA-Z]", stripped):
             continue
+        # Rác khai báo XML còn sót từ EPUB ("xml version='1.0' encoding='utf-8'?") → không đọc
+        if re.match(r"^xml\s+version\s*=", stripped, re.I):
+            continue
         if not stripped:
             # Dòng trống → kết thúc 1 paragraph
             if current:
