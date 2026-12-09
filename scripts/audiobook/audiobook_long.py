@@ -69,6 +69,12 @@ SILENCE_CHAPTER_END = 1.5 # seconds silence cuối chapter (trước khi chapter
 SAMPLE_RATE = 48000
 MAX_RETRIES = 3          # retries per chunk on TTS failure
 FADE_MS = 10             # fade in/out ở đầu/cuối chapter (tránh click khi start/stop)
+MAX_CHAPTER_CHARS = 150_000   # chương dài hơn → tự tách phần (~2,8 giờ audio, tránh hết RAM)
+TAIL_SILENCE_DB = -45.0       # ngưỡng coi là lặng khi cắt đầu/đuôi mỗi đoạn
+TAIL_KEEP_MS = 60             # giữ lại bấy nhiêu ms lặng ở đuôi (nhịp nghỉ do gap_after_chunk quyết định)
+HEAD_KEEP_MS = 15
+CPS_MIN, CPS_MAX = 9.0, 22.0  # tốc độ đọc hợp lệ (ký tự/giây); ngoài khoảng → nghi nuốt chữ/lặp
+CPS_CHECK_MIN_CHARS = 60      # đoạn quá ngắn (tiêu đề…) bỏ qua kiểm tốc độ
 CROSSFADE_MS = 15        # fade out/in nhẹ ở 2 đầu mỗi chunk trước khi chèn silence (chống click tại chỗ nối)
 NORM_MASTER = 0.92       # normalize toàn chapter
 
@@ -102,6 +108,70 @@ def _apply_fade(audio, fade_ms=FADE_MS):
     audio[:n] *= fade_in
     audio[-n:] *= fade_out
     return audio
+
+
+def trim_silence(audio, thr_db=TAIL_SILENCE_DB, head_keep_ms=HEAD_KEEP_MS,
+                 tail_keep_ms=TAIL_KEEP_MS):
+    """Cắt khoảng lặng thừa ở đầu/đuôi 1 đoạn (model hay thêm ~160ms, đôi khi >500ms),
+    để nhịp nghỉ giữa các đoạn do ``gap_after_chunk`` quyết định, đều và đúng thiết kế."""
+    a = np.asarray(audio)
+    if a.size == 0:
+        return audio
+    peak = float(np.max(np.abs(a)))
+    if peak <= 0:
+        return audio
+    idx = np.flatnonzero(np.abs(a) > peak * (10 ** (thr_db / 20)))
+    if idx.size == 0:
+        return audio
+    h = int(SAMPLE_RATE * head_keep_ms / 1000)
+    tl = int(SAMPLE_RATE * tail_keep_ms / 1000)
+    return a[max(0, idx[0] - h): min(a.size, idx[-1] + 1 + tl)]
+
+
+def chars_per_sec(text: str, audio) -> float:
+    dur = len(audio) / SAMPLE_RATE
+    return len(text) / dur if dur > 0 else 0.0
+
+
+def speech_rate_suspect(text: str, audio) -> bool:
+    """Tốc độ đọc ngoài [CPS_MIN, CPS_MAX] ký tự/giây → gần như chắc chắn nuốt chữ/đọc lặp."""
+    if len(text) < CPS_CHECK_MIN_CHARS:
+        return False
+    cps = chars_per_sec(text, audio)
+    return cps < CPS_MIN or cps > CPS_MAX
+
+
+def split_oversized_chapters(chapters: list, all_lines: list,
+                             max_chars: int = MAX_CHAPTER_CHARS) -> list:
+    """Chương quá dài (> max_chars ký tự) → tách thành nhiều phần ở ranh giới đoạn
+    (dòng trống), để không phải giữ cả chương trong RAM. Chỉ đụng chương quá dài;
+    nếu có tách thì đánh số lại tuần tự."""
+    out, split_any = [], False
+    for ch in chapters:
+        s, e = ch["line_start"], ch["line_end"]
+        total = sum(len(l) for l in all_lines[s:e])
+        if total <= max_chars:
+            out.append(ch)
+            continue
+        split_any = True
+        n_parts = -(-total // max_chars)
+        target = total / n_parts
+        cuts, acc = [s], 0
+        for i in range(s, e):
+            acc += len(all_lines[i])
+            if len(cuts) < n_parts and acc >= target * len(cuts) and not all_lines[i].strip():
+                cuts.append(i + 1)
+        cuts.append(e)
+        for k in range(len(cuts) - 1):
+            if cuts[k] >= cuts[k + 1]:
+                continue
+            title = ch["title"] if k == 0 else f"{ch['title']} (phần {k + 1})".strip()
+            out.append({"num": ch["num"], "title": title,
+                        "line_start": cuts[k], "line_end": cuts[k + 1]})
+    if split_any:
+        for k, c in enumerate(out, 1):
+            c["num"] = k
+    return out
 
 
 def _edge_fade(audio, fade_ms=CROSSFADE_MS):
@@ -446,13 +516,11 @@ def find_vi_md(slug: str = None) -> tuple:
     raise FileNotFoundError(f"No *-vi.md found in output/")
 
 
-def detect_chapters(md_path: str) -> list:
-    """Phát hiện tất cả chapters trong file -vi.md.
-    Trả về list of (chapter_num, title, line_start, line_end).
-    """
+def _scan_numbered_chapters(md_path: str, hashes: str = "#"):
+    """Quét heading chương đánh số; `hashes` là regex cho phần dấu # đầu dòng."""
     chapters = []
     chapter_re = re.compile(
-        r"^#\s*(?:"
+        r"^" + hashes + r"\s*(?:"
         r"[（(](\d+)[）)]"                          # （01）Title hoặc (01) Title
         r"|(\d+)[.:：]\s+"                           # 01: Title hoặc 01. Title
         r"|Chapter\s+(\d+)[.:：]?\s*"                # Chapter 1: Title
@@ -483,6 +551,25 @@ def detect_chapters(md_path: str) -> list:
                     "line_start": i,
                 })
 
+    return chapters, all_lines
+
+
+def _unique_chapter_numbers(chapters: list) -> None:
+    """Heading lặp số (vd "Chương 6" rồi "Chương 6 (tiếp)") → đánh số lại tuần tự để
+    mỗi chương có file mp3 riêng, không ghi đè nhau."""
+    nums = [c["num"] for c in chapters]
+    if len(nums) != len(set(nums)):
+        for k, c in enumerate(chapters, 1):
+            c["num"] = k
+
+
+def detect_chapters(md_path: str) -> list:
+    """Phát hiện tất cả chapters trong file -vi.md.
+    Trả về list of (chapter_num, title, line_start, line_end).
+    """
+    chapters = []
+    chapters, all_lines = _scan_numbered_chapters(md_path, "#")
+
     # Fallback: nếu không có chương đánh số (sách essay không số hiệu) →
     # dùng heading # / ## làm ranh giới chương (bỏ mục con đánh số + TOC).
     if not chapters:
@@ -504,11 +591,20 @@ def detect_chapters(md_path: str) -> list:
                 "line_start": i,
             })
 
+    # Còn ≤ 1 chương mà sách thật sự dùng heading sâu hơn (vd "#### Chương 1") → thử lại
+    # với mọi cấp heading; chỉ nhận nếu cho ra nhiều chương hơn (tránh cả sách thành 1 chương).
+    if len(chapters) <= 1:
+        alt, _ = _scan_numbered_chapters(md_path, "#{1,6}")
+        if len(alt) > 1:
+            chapters = alt
+    _unique_chapter_numbers(chapters)
+
     # Set line_end for each chapter
     for idx in range(len(chapters) - 1):
         chapters[idx]["line_end"] = chapters[idx + 1]["line_start"]
     if chapters:
         chapters[-1]["line_end"] = len(all_lines)
+        chapters = split_oversized_chapters(chapters, all_lines)
 
     return chapters, all_lines
 
@@ -1411,7 +1507,8 @@ def generate_chapter_audio(tts, voice_name, chunks, chapter_num, temperature=0.7
     #    Chia to_gen thành các nhóm batch_size, mỗi nhóm infer xong in ngay
     #    (progress nhảy dần 1/60, 2/60... chứ không đợi hết chapter mới in).
     if use_batch and len(to_gen) > 1:
-        pending_batch = list(to_gen)
+        # Xếp theo độ dài: nhóm batch có độ dài gần nhau → ít padding, nhanh hơn (~35%).
+        pending_batch = sorted(to_gen, key=lambda it: len(it[1]))
         for g in range(0, len(pending_batch), batch_size):
             group = pending_batch[g:g + batch_size]
             texts = [c for _, c in group]
@@ -1472,6 +1569,44 @@ def generate_chapter_audio(tts, voice_name, chunks, chapter_num, temperature=0.7
                                        ref_denoise=ref_denoise, ref_sha256=ref_sha256,
                                        phoneme_dict=phoneme_dict))
         raw_audio[idx] = audio
+
+    # 2a. Kiểm tốc độ đọc (không cần ASR): đoạn quá nhanh/chậm → nghi nuốt chữ/lặp → sinh lại
+    #     tối đa 2 lần, giữ bản có tốc độ gần trung vị nhất. Bản đã sinh lại được ghi đè cache.
+    rates = [chars_per_sec(chunks[i][0], raw_audio[i]) for i in range(len(chunks))
+             if len(chunks[i][0]) >= CPS_CHECK_MIN_CHARS and raw_audio[i] is not None]
+    med_cps = float(np.median(rates)) if rates else 15.0
+    for i, (chunk_text, _ep) in enumerate(chunks):
+        if raw_audio[i] is None or not speech_rate_suspect(chunk_text, raw_audio[i]):
+            continue
+        best, best_gap = raw_audio[i], abs(chars_per_sec(chunk_text, raw_audio[i]) - med_cps)
+        print(f"      ⚠️ [tốc độ] chunk {i+1}/{len(chunks)}: {chars_per_sec(chunk_text, raw_audio[i]):.1f} ký tự/s (ngoài {CPS_MIN:g}–{CPS_MAX:g}) — sinh lại...")
+        for r in range(1, 3):
+            _reseed_for_retry(int(time.time() * 1000) + i * 17 + r)
+            try:
+                rk = {"phoneme_dict": phoneme_dict} if phoneme_dict else {}
+                cand = tts.infer(chunk_text, voice=voice_name, max_chars=TTS_MAX_CHARS,
+                                 temperature=temperature, top_k=top_k,
+                                 repetition_penalty=repetition_penalty, top_p=top_p,
+                                 apply_watermark=False, **rk).squeeze()
+            except Exception as e:
+                print(f"         ⚠️ sinh lại lỗi: {e}")
+                continue
+            gap = abs(chars_per_sec(chunk_text, cand) - med_cps)
+            if gap < best_gap:
+                best, best_gap = cand, gap
+            if not speech_rate_suspect(chunk_text, cand):
+                break
+        raw_audio[i] = best
+        if chunk_dir:
+            _save_audio_cache(
+                os.path.join(chunk_dir, f"{i:04d}.wav"), best,
+                _audio_cache_signature(chunk_text, voice_name, temperature, top_k,
+                                       repetition_penalty, top_p,
+                                       ref_denoise=ref_denoise, ref_sha256=ref_sha256,
+                                       phoneme_dict=phoneme_dict))
+
+    # 2a'. Cắt lặng thừa đầu/đuôi từng đoạn (cache vẫn lưu bản gốc) → nhịp nghỉ đều
+    raw_audio = [trim_silence(a.squeeze()) if a is not None else a for a in raw_audio]
 
     # 2b. Vòng tự kiểm ASR + speaker similarity (B2 + C3) — chạy SAU batch, không phá batching
     if asr_check and raw_audio:
@@ -1599,6 +1734,7 @@ def generate_chapter_audio(tts, voice_name, chunks, chapter_num, temperature=0.7
         timings_out[:] = chunk_timings
 
     final = np.concatenate(combined)
+    del combined, raw_audio  # giải phóng sớm: tránh giữ 3–4 bản sao cả chương trong RAM
     # 4. Normalize toàn chapter (giữ nguyên dynamic range)
     final = _normalize(final, NORM_MASTER)
     # 5. Fade in/out ở đầu/cuối chapter (áp dụng lên audio samples, không phải silence)
@@ -2350,7 +2486,7 @@ def main():
             print(f"   💾 Progress saved (chunk cache giữ lại để resume). Run again to resume.")
             if not custom_out_dir:
                 save_progress(slug, progress)
-            return
+            sys.exit(1)  # báo lỗi cho giao diện (không in "hoàn tất")
 
         # Trộn nhạc nền DƯỚI giọng đọc (music bed) nếu có
         if args.music_auto:

@@ -656,3 +656,18 @@
 
 ### Git
 - PR #9 đã merge vào main (`6ad4a18`).
+
+
+## 2026-12-09 — lần 14: rà giao diện, sửa chia chương, tối ưu nối/batch audio
+
+### Đã làm
+- Desktop: hiệu ứng mờ dần khi chuyển trang, thẻ sách hiện lần lượt, thanh tiến trình mượt (`Converters/UiMotion.cs`); sửa xoá sách còn sót thẻ (thư mục output rỗng bị khoá tạm).
+- `audiobook_long.py`: `detect_chapters` nhận heading sâu (`#### Chương N`) + đánh số lại khi trùng số (Rừng Na-uy 1→12 chương, nguyên nhân lỗi 8,5 GiB RAM); lỗi chương → `sys.exit(1)` thay vì báo "hoàn tất".
+- Tối ưu audio (đo thật trên Đắc Nhân Tâm ch09): cắt lặng đầu/đuôi mỗi đoạn, batch xếp theo độ dài (~37% nhanh hơn), kiểm tốc độ đọc 9–22 ký tự/s tự sinh lại, tự tách chương > 150.000 ký tự, giải phóng RAM khi nối.
+- Test audio: 82 pass (thêm 4 test).
+
+### Còn dở
+- Chưa nghe thử nhịp nghỉ mới (mẫu ở working/tmp/q_new/ch09.mp3); bước sinh lại theo tốc độ và tách chương dài mới có test đơn vị. Rừng Na-uy cần tạo lại audio (12 chương).
+
+### Git
+- Nhánh feat/audio-chunking-ui-motion, PR merge vào main.

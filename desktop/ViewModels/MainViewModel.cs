@@ -490,6 +490,11 @@ public partial class MainViewModel : ObservableObject
                 {
                     foreach (var d in Directory.GetDirectories(booksDir).OrderBy(x => x))
                     {
+                        // Thư mục rỗng (còn sót sau khi xóa sách do bị khóa tạm) → không phải sách.
+                        bool hasAnyFile;
+                        try { hasAnyFile = Directory.EnumerateFileSystemEntries(d).Any(); }
+                        catch { hasAnyFile = true; }
+                        if (!hasAnyFile) continue; // chỉ ẩn, không xóa (tránh đụng tiến trình đang tạo thư mục)
                         var title = Path.GetFileName(d);
                         var bs = GetBookStatus(_projectRoot, d, title, "output", activeVoice, AppendLog, _progressScanner);
                         var warn = _warningService.Evaluate(_projectRoot, d, bs.Slug, bs.Mp3Count);
@@ -871,6 +876,12 @@ public partial class MainViewModel : ObservableObject
                     if (Directory.Exists(outDir))
                     {
                         DeleteDirectorySafe(outDir);
+                        // Thư mục gốc đôi khi còn bị khóa tạm (trình phát/OneDrive) → thử lại vài lần.
+                        for (int i = 0; i < 5 && Directory.Exists(outDir); i++)
+                        {
+                            await Task.Delay(300);
+                            try { Directory.Delete(outDir, true); } catch (Exception ex) { LogSwallowed("DeleteBook.RetryRoot", ex); }
+                        }
                         deletedCount++;
                     }
                 }

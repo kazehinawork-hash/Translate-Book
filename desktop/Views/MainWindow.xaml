@@ -86,6 +86,7 @@
                                    IsPaneOpen="True" OpenPaneLength="195"
                                    PaneDisplayMode="Left"
                                    IsBackButtonVisible="Collapsed" IsPaneToggleVisible="False"
+                                   Navigated="NavView_Navigated"
                                    Margin="0"
                                    Background="Transparent">
 
