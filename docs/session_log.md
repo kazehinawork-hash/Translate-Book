@@ -1125,3 +1125,32 @@
 
 ### Git
 - Chưa commit.
+
+
+## 2026-12-08 (lần 10) — Nâng VieNeu 3.8.7 & A/B `repetition_penalty`
+
+### Đã làm
+- Đối chiếu `VieNeu-TTS-main` (3.8.7) với 3.8.6: chỉ 1 thay đổi chức năng (`onnx_runtime_lite._decode_codes` giải mã theo cửa sổ 25 frame, sửa phình RAM đường ONNX/CPU, #241); `finetune/` và `apps/` giống hệt bản đã có ở `working/lora/`.
+- Nâng `working/venv-vieneu` lên `vieneu==3.8.7` (chỉ đổi gói vieneu, `torch 2.13.0+cu126` giữ nguyên, 67 test audio pass). Freeze trước/sau: `working/tmp/venv-vieneu-freeze-{before,after}-3.8.7.txt`.
+- A/B `repetition_penalty` 1.2 vs 1.5 (60 đoạn Đắc Nhân Tâm × 3 seed, giọng `van_tinh_v3`, chấm Whisper large-v3, kết quả `working/tmp/ab_rep/`): T0.3/k10: 1.2 → CER 3,07%, 1.5 → 2,33%; T0.7/k20: 1.2 → 2,45%, 1.5 → 3,41%. Không có người thắng nhất quán (chênh nằm trong dao động giữa các seed) → **giữ nguyên mặc định**, không đổi code.
+
+### Còn dở
+- Chưa commit AGENTS.md/session_log.md. A/B chỉ ở mức đoạn ngắn, chưa phản ánh lỗi lặp do văn bản nguồn.
+
+
+## 2026-12-08 (lần 11) — Rà soát bước 6–10 audio: ngắt nghỉ, tiêu đề, độ to MP3
+
+### Đã làm (đo trên dữ liệu thật rồi mới sửa)
+- **Phát hiện** (Đắc Nhân Tâm, Rung Na-uy, 且以情深, mỗi sách 6 chương mẫu): tiêu đề chương dính vào câu đầu thân bài ở 16/18 chương và kết bằng dấu phẩy; 90%+ khoảng nghỉ đều 0,8s (cờ hết đoạn thật không bao giờ bật, chỉ cờ hết mục); 33/231 và 109/617 chunk chứa ranh giới đoạn bên trong (đọc xuyên đoạn không nghỉ); độ to MP3 lệch 5,8 LU giữa các chương (-23,2 đến -17,4 LUFS) do chỉ chuẩn hoá theo đỉnh.
+- **Sửa** `scripts/audiobook/audiobook_long.py`: `smart_chunk(paragraph_aware=True)` (tiêu đề chunk riêng kết bằng "." + cờ `HEADING_MARK`, mọi đoạn văn mang cờ hết đoạn, không gộp chunk qua ranh giới đoạn); `gap_after_chunk()` (tiêu đề 1,2s / hết đoạn 0,9s / hết câu 0,5s / cắt giữa câu 0,3s); `convert_to_mp3(loudnorm=True)` loudnorm hai lượt (-19 LUFS, -1,5 dBTP) + cờ `--no-loudnorm`. Chế độ cũ `paragraph_aware=False` giữ nguyên cho `asr_check.py` dựng lại chunk của MP3 cũ.
+- Test: `tests/audiobook/test_pause_and_chunking.py` (8 test; bắt được lỗi truyền trùng `capture_output` làm loudnorm âm thầm không chạy). 75 test audio pass.
+- Chạy thật Đắc Nhân Tâm ch09 ra `working/tmp/q_ch09/` (không đụng MP3 thật): độ to -21,0 → -19,4 LUFS, nghỉ sau tiêu đề 1,2s, CER TB 2,33%, nghi vấn 1/56, độ dài 10,5 → 10,6 phút.
+
+### Còn dở
+- Các MP3 đã có vẫn là bản cũ (chưa áp dụng ngắt nghỉ/loudnorm mới); chỉ chương tạo mới hoặc tạo lại mới hưởng. Chưa nghe thử bằng tai. Mức nghỉ (0,3/0,5/0,9/1,2) là hằng số chỉnh được. Chưa commit.
+
+## 2026-12-09 — lần 12: sinh thử trọn Đắc Nhân Tâm + sửa đọc tên viết tắt
+- Sửa: `expand_name_initials` (audiobook_long.py) — "F.D.Roosevelt", "J. P. Morgan" đọc thành tên chữ cái, hết "chấm"/"phường"; có test.
+- Sinh 43 chương bằng code mới (`--asr-check`, GPU) vào working/tmp/dnt_new: 342 phút, 61 phút chạy, 0 đoạn nghi vấn, CER TB ~1–4%.
+- Đã thay vào output/books/Đắc Nhân Tâm.../audiobook; bản cũ ở working/_archive/dac-nhan-tam_audiobook_before_new_20261209.
+- Còn dở: chưa nghe thử quãng nghỉ/độ to; chưa chạy --scan độc lập; Rung Na-uy resume từ ch18; audio Vãn Tình cũ so với vi.md đã dedup.

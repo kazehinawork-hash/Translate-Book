@@ -89,7 +89,7 @@ Dự án dịch sách tiếng Anh/Trung → tiếng Việt. AI (chat) là engine
    - **lỗi đọc thật** (`lặp` / `nuốt chữ` / `sai chữ`; phân mức `nặng` đã xác nhận `confirmed=True` / `nhẹ` / `chỉ nghe kiểm`; chỉ chương có lỗi nặng `confirmed=True` mới tính vào `Chương gợi ý tạo lại`).
    Xuất `working/qa_audio/<slug>/chXX.json`, `summary.md` và `_all_books.md`. Có thể chạy bù lượt xác nhận trên JSON sẵn có bằng `--confirm-only` / `--confirm-all`.
 7. **LoRA fine-tune (đang chờ xác nhận nguồn audio từ người dùng)**: Quy trình tham khảo `working/lora/VieNeu-TTS/finetune/README.md` (`working/venv-lora` riêng → `build_lora_dataset.py` → `prepare_dataset.py` → `train_lora.py --merge` → `make_voice.py` → `--model-dir` trong `audiobook_long.py`, hiện chưa chạy train vì chờ chọn file nguồn).
-8. **Join, MP3 & Sidecar**: `np.concatenate` + micro edge fade + silence 0.4–0.8s giữa đoạn → ghi đồng thời sidecar **`chXX.chunks.json`** (`vi_md_sha256`, `chapter_title`, `{chunk_id, text_after_prepare, start_s, end_s}`, `vieneu_version`, `voice`, `ref_sha256`) → master normalize (0.92) + fade → trộn nhạc nền (`--music-auto --music-volume 0.15`) → MP3 128kbps kèm ID3/cover.
+8. **Join, MP3 & Sidecar**: `np.concatenate` + micro edge fade + khoảng nghỉ theo loại ranh giới (`gap_after_chunk`: tiêu đề 1.2s > hết đoạn 0.9s > hết câu 0.5s > cắt giữa câu 0.3s; tiêu đề luôn là chunk riêng kết bằng dấu chấm, không gộp chunk qua ranh giới đoạn — `smart_chunk(paragraph_aware=True)`) + chuẩn hoá độ to MP3 bằng ffmpeg `loudnorm` hai lượt (mục tiêu -19 LUFS, trần -1.5 dBTP, tắt bằng `--no-loudnorm`) → ghi đồng thời sidecar **`chXX.chunks.json`** (`vi_md_sha256`, `chapter_title`, `{chunk_id, text_after_prepare, start_s, end_s}`, `vieneu_version`, `voice`, `ref_sha256`) → master normalize (0.92) + fade → trộn nhạc nền (`--music-auto --music-volume 0.15`) → MP3 128kbps kèm ID3/cover.
 
 ### Scripts
 - `scripts/audiobook/manage_voice.py` — Quản lý reference audio: `extract` (`--auto`, `--separate`, `--auto-best N`, `--gpu`), `list`/`info`/`delete`/`set-active`/`active`, `preview` (`--ref-denoise`), `validate_reference` (3–8s sau trim, SNR/clipping/silence/nhạc nền), cache enrollment (`enroll_or_load_voice`).
@@ -102,7 +102,7 @@ Dự án dịch sách tiếng Anh/Trung → tiếng Việt. AI (chat) là engine
 - `scripts/audiobook/pronunciation.py` — Quản lý `DEFAULT_PRONOUNCE`, `apply_pronunciation`, `load_phoneme_overrides`, CLI `--show-phonemes`.
 
 ### Env
-- venv: `working/venv-vieneu/` (Python 3.11, `vieneu 3.8.6`, `torch 2.13.0+cu126`, `transformers 5.15.0`, `sea-g2p`, `demucs`, `faster-whisper`, `pytest`; cài bằng `pip install -U "vieneu==3.8.6"` không kèm `[cuda]` để tránh hạ `torch==2.8.0`; rollback bằng `working/tmp/venv-vieneu-freeze-before.txt`).
+- venv: `working/venv-vieneu/` (Python 3.11, `vieneu 3.8.7` (nâng 08/12/2026; rollback bằng `working/tmp/venv-vieneu-freeze-before-3.8.7.txt`), `torch 2.13.0+cu126`, `transformers 5.15.0`, `sea-g2p`, `demucs`, `faster-whisper`, `pytest`; cài bằng `pip install -U "vieneu==3.8.6"` không kèm `[cuda]` để tránh hạ `torch==2.8.0`; rollback bằng `working/tmp/venv-vieneu-freeze-before.txt`).
 - Chạy GPU: `--gpu --batch-size 32` (RTF ~0.028). CPU (ONNX Runtime) chỉ dùng khi không có GPU (không chạy được LoRA merge).
 - 14 preset voices, emotion tags (`[cười]`/`[thở dài]`/`[hắng giọng]`); phong cách đọc đi theo giọng mẫu (`style` đã deprecated trên v3 Turbo).
 - Voice clone cần 3–8s reference audio sạch.
