@@ -576,6 +576,9 @@
 - Rung Na-uy dừng ở ch18 (hết RAM, đã sửa) — chạy lại để làm tiếp.
 - 2 cuốn Vãn Tình còn khối lặp nhỏ (ch29 333 ký tự; mục lục ~2.385 ký tự).
 
+### Còn dở
+- Chưa thử 4.x trên PDF scan thuần dài; legacy 3.x chỉ xác nhận import được, chưa chạy trọn.
+
 ### Git
 - Chưa commit.
 
@@ -611,6 +614,9 @@
 ### Còn dở
 - Chưa commit/push — chờ người dùng duyệt.
 - Lưu ý: `final/vi.md` của 2 cuốn Vãn Tình vừa được dọn sạch có mtime mới hơn các MP3 cũ (theo đúng ràng buộc không tạo lại audio), nên chip `"Văn bản mới hơn audio"` là đúng thực tế.
+
+### Còn dở
+- Chưa thử 4.x trên PDF scan thuần dài; legacy 3.x chỉ xác nhận import được, chưa chạy trọn.
 
 ### Git
 - Chưa commit.
@@ -700,3 +706,20 @@
 
 ### Git
 - Chưa commit (sửa `scripts/extract/mineru_extract.py`, `AGENTS.md`, docs).
+
+
+## 2026-12-10 — lần 17: audio Rừng Na-uy, test bộ lọc XML, dọn nợ
+
+### Đã làm
+- Tạo lại audio Rừng Na-uy 12/12 chương (745,6 phút, ASR CER 2,3–3,8%, không còn dòng XML); Babylon đã được người dùng nghe thử và xác nhận ổn.
+- Thêm test `test_extract_chapter_text_skips_xml_junk` (83 test audio đạt).
+- Sửa test desktop `AudioPlayerService_PeriodicTick_SavesBookmarkEvery3Seconds`: lỗi do test hard-code ngày 2026-12-08 trong khi service lưu bookmark lúc nạp bằng đồng hồ thật → tick "quá khứ" không bao giờ lưu; đổi t0 = UtcNow+1 phút (81/81 pass).
+- `.venv`: hạ `huggingface-hub` 1.26→0.36.2 để MinerU 3.4.4 import được (đánh đổi: gradio 6.22 đòi >=1.16, nhưng không dùng mineru-gradio). Freeze trước khi đổi: `working/tmp/venv_freeze_before.txt`.
+- Thử MinerU 4.x trên cả cuốn PDF (Rừng Na-uy, 648K ký tự): standard, 264s, 38 heading.
+- Dọn file nháp trong `working/tmp/`.
+
+### Còn dở
+- Chưa thử 4.x trên PDF scan thuần dài; legacy 3.x chỉ xác nhận import được, chưa chạy trọn.
+
+### Git
+- Chưa commit.

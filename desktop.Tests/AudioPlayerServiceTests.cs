@@ -279,7 +279,8 @@ public class AudioPlayerServiceTests
             BookFileOrFolderPath = @"E:\fake\tick-book"
         }, autoPlay: true);
 
-        var t0 = new DateTime(2026, 12, 8, 10, 0, 0, DateTimeKind.Utc);
+        // Phải sau thời điểm lưu bookmark lúc nạp sách (dùng đồng hồ thật) -> tránh test phụ thuộc ngày chạy.
+        var t0 = DateTime.UtcNow.AddMinutes(1);
         player.PositionSeconds = 12;
         svc.TickProgress(t0);
         Assert.Equal("00:12", svc.CurrentTimeText);
