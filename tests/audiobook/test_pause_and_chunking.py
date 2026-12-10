@@ -179,3 +179,11 @@ def test_split_oversized_chapters():
     assert all(a["line_end"] == b["line_start"] for a, b in zip(out, out[1:]))
     # chương ngắn giữ nguyên
     assert al.split_oversized_chapters(chapters, lines, max_chars=10_000) == chapters
+
+
+def test_extract_chapter_text_skips_xml_junk():
+    lines = ["# Chương 1", "", 'xml version="1.0" encoding="utf-8"', "", "Nội dung thật của chương."]
+    paras = ab.extract_chapter_text(lines, 0, len(lines), include_title=True)
+    joined = " ".join(p[0] if isinstance(p, tuple) else str(p) for p in paras)
+    assert "xml version" not in joined
+    assert "nội dung thật" in joined.lower()
