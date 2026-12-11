@@ -751,3 +751,20 @@
 
 ### Git
 - Chưa commit (audiobook_long, asr_check, manage_voice, suggest_music, test_pause_and_chunking, MainViewModel.cs, MainViewModel.Quality.cs, docs).
+
+
+## 2026-12-11 — lần 19: QA bản dịch (chữ Hán sót, ghi chú dịch lọt vào sách)
+
+### Đã làm
+- Quét dữ liệu thật: `vi.md` của 不畏将来 (207 dòng còn Hán), 你所谓的稳定 (1666 dòng còn Hán + 69 dòng "Dịch:/Chọn:" lọt vào sách), 我在豪门 (266 dòng Hán, chunk lệch dòng) → các bản dịch này chưa đạt, tạo lại EPUB/audio từ chunk hiện có SẼ KHÔNG sửa được; cần dịch lại chunk lỗi.
+- `qa/batch_qa.py check_chunk`: thêm cờ "còn > 4 chữ Hán" và "ghi chú dịch lọt vào bản dịch". Chạy trên `working/progress`: 不畏将来 20/56 chunk, 你所谓的稳定 47/64, 我在豪门 52/76 (chủ yếu lệch dòng, sẵn có), 且以情深 1, 有多想要 1, 做一个刚刚好(晚情) 1 chunk; you-duo-xiang-yao 28/32 chunk rỗng (chưa dịch).
+- `qa/glossary_qa.py`: thêm `kiem_tra_ghi_chu_dich_lot` (báo cáo + tính là lỗi). 133 test chung đạt.
+
+- Desktop `RunPipelineAsync` (dịch bằng API): kết quả `RunBatchQaAsync` trước đây bị bỏ qua và bản dịch vừa nhận KHÔNG được kiểm → chunk lỗi (sót Hán/lặp/lệch dòng/ghi chú lọt) vẫn đi tới merge+EPUB, chỉ bị phát hiện ở lần chạy sau. Nay `GetTranslationIssue` (mojibake, sót Hán, lặp, ghi chú dịch lọt, lệch dòng) dùng chung cho bản có sẵn và bản mới nhận; chunk lỗi vào vòng 2, sau 2 vòng vẫn lỗi thì giữ bản dịch + cảnh báo danh sách. `RepairBook` thêm tầng kiểm ghi chú lọt. +2 test desktop (83/83). Mã chết: `StartTranslateAsync`/`TranslateBookInAppAsync`, `MakeEpubAsync` (không gắn XAML).
+
+### Còn dở
+- Dịch lại các chunk bị cờ ở trên (chạy `python scripts\qa\batch_qa.py --progress-dir working\progress\<slug>` để lấy danh sách).
+
+### Git
+- Chưa commit.
+

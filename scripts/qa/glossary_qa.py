@@ -274,6 +274,22 @@ def kiem_tra_ti_le_han_viet(text: str) -> float | None:
     return dem / len(tu)
 
 
+_GHI_CHU_DICH_RE = re.compile(
+    r'(?:^|\s)(?:Dịch|Chọn|Lựa chọn|Bản dịch|Ghi chú dịch|Translation)\s*:\s*["“\']', re.IGNORECASE)
+
+
+def kiem_tra_ghi_chu_dich_lot(text: str) -> list[tuple[int, str]]:
+    """Ghi chú/phương án dịch của người dịch bị lọt vào bản dịch (vd 'Dịch: "..." Chọn: "..."').
+
+    Đây là rác quy trình (AI ghi ra cả phương án), không phải văn bản sách → phải xoá/viết lại.
+    """
+    ket_qua = []
+    for i, dong in enumerate(text.splitlines(), 1):
+        if _GHI_CHU_DICH_RE.search(dong):
+            ket_qua.append((i, dong.strip()[:100]))
+    return ket_qua
+
+
 def qa_van_chuong(text: str) -> list[str]:
     """Chạy toàn bộ QA văn chương (mức A mở rộng). Trả về các dòng cảnh báo."""
     bao = []
@@ -446,6 +462,18 @@ def qa_sach_text(
             bao_cao.append("- ✅ Không có dòng trống quá nhiều")
         bao_cao.append("")
 
+    ds_ghi_chu = kiem_tra_ghi_chu_dich_lot(text_dich)
+    bao_cao.append("## Ghi chú dịch lọt vào bản dịch")
+    if ds_ghi_chu:
+        bao_cao.append(f"- ❌ Phát hiện {len(ds_ghi_chu)} dòng có dạng 'Dịch:/Chọn: \"…\"' (phương án dịch bị ghi cả vào sách):")
+        for dong, nd in ds_ghi_chu[:5]:
+            bao_cao.append(f"  - Dòng {dong}: `{nd}`")
+        if len(ds_ghi_chu) > 5:
+            bao_cao.append(f"  - ... và {len(ds_ghi_chu) - 5} chỗ khác")
+    else:
+        bao_cao.append("- ✅ Không có ghi chú dịch lọt vào bản dịch")
+    bao_cao.append("")
+
     # QA văn chương (mức A mở rộng) — chỉ áp dụng cho bản Dịch (tiếng Việt)
     bao_cao.append("## Chất lượng văn chương (bản dịch)")
     van_chuong = qa_van_chuong(text_dich)
@@ -455,7 +483,7 @@ def qa_sach_text(
         bao_cao.append("- ✅ Không phát hiện dấu hiệu dịch máy/cứng")
     bao_cao.append("")
 
-    co_loi = False
+    co_loi = bool(ds_ghi_chu)
     for line in bao_cao:
         if 'Tỷ lệ còn sót' in line:
             try:
