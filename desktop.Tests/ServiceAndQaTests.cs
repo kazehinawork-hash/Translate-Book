@@ -394,3 +394,25 @@ public class ServiceAndQaTests : IDisposable
         Assert.Equal("26", BookDisplayHelper.FormatAudioDisplay(26));
     }
 }
+
+
+public class TranslationIssueTests
+{
+    [Fact]
+    public void GetTranslationIssue_AcceptsCleanTranslation()
+    {
+        Assert.Null(TranslateBook.ViewModels.MainViewModel.GetTranslationIssue("Xin chào các bạn.\nTạm biệt.", "你好。\n再见。", true));
+    }
+
+    [Fact]
+    public void GetTranslationIssue_FlagsLeftoverHanLeakedNotesAndLineMismatch()
+    {
+        var han = string.Concat(Enumerable.Repeat("我十分生气，电话里激烈地谴责。", 3)) + " Tôi giận.";
+        Assert.Equal("sót chữ Hán", TranslateBook.ViewModels.MainViewModel.GetTranslationIssue(han, "x", true));
+        Assert.Equal("ghi chú dịch lọt vào bản dịch",
+            TranslateBook.ViewModels.MainViewModel.GetTranslationIssue("Câu. Dịch: \"Thực ra.\" Chọn: \"Kỳ thực.\"", "x", false));
+        Assert.Equal("lệch số câu/dòng",
+            TranslateBook.ViewModels.MainViewModel.GetTranslationIssue("Một dòng.", "你好。\n再见。", true));
+        Assert.Equal("bản dịch rỗng", TranslateBook.ViewModels.MainViewModel.GetTranslationIssue("  ", "x", false));
+    }
+}

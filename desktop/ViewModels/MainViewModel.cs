@@ -2310,6 +2310,30 @@ public partial class MainViewModel : ObservableObject
     /// <summary>
     /// Kiểm tra hiện tượng AI bị lặp câu/lặp dòng (hallucination loop: >= 3 dòng liên tiếp giống hệt nhau hoặc >= 4 dòng giống nhau trong cùng chunk)
     /// </summary>
+    /// <summary>
+    /// Kiểm tra một bản dịch chunk; trả về lý do lỗi (hoặc null nếu đạt): lỗi font, sót chữ Hán,
+    /// lặp câu, lệch số dòng (tam ngữ) hoặc ghi chú/phương án dịch ("Dịch:"/"Chọn:") lọt vào bản dịch.
+    /// Dùng chung cho kiểm tra bản dịch có sẵn VÀ bản dịch vừa nhận từ API.
+    /// </summary>
+    public static string? GetTranslationIssue(string translated, string origText, bool isTrilingual)
+    {
+        if (string.IsNullOrWhiteSpace(translated)) return "bản dịch rỗng";
+        if (System.Text.RegularExpressions.Regex.IsMatch(translated, @"[a-zA-ZÀ-ỹ]\?(?=[a-zA-ZÀ-ỹ])")) return "lỗi font";
+        if (isTrilingual && HasExcessiveChineseCharacters(translated)) return "sót chữ Hán";
+        if (HasRepeatedLines(translated)) return "lặp câu liên tiếp";
+        if (System.Text.RegularExpressions.Regex.IsMatch(translated,
+                @"(?:^|\s)(?:Dịch|Chọn|Lựa chọn|Bản dịch|Ghi chú dịch)\s*:\s*[""“']",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Multiline))
+            return "ghi chú dịch lọt vào bản dịch";
+        if (isTrilingual)
+        {
+            var origLines = origText.Split('\n').Where(l => !string.IsNullOrWhiteSpace(l)).ToArray();
+            var transLines = translated.Split('\n').Where(l => !string.IsNullOrWhiteSpace(l)).ToArray();
+            if (origLines.Length > 0 && origLines.Length != transLines.Length) return "lệch số câu/dòng";
+        }
+        return null;
+    }
+
     private static bool HasRepeatedLines(string text)
     {
         if (string.IsNullOrWhiteSpace(text)) return false;
@@ -2908,6 +2932,7 @@ public partial class MainViewModel : ObservableObject
 
             int successCount = 0;
             var failedChunks = new System.Collections.Concurrent.ConcurrentBag<int>();
+            var suspectChunks = new System.Collections.Concurrent.ConcurrentDictionary<int, string>();
             using var semaphore = new SemaphoreSlim(concurrency, concurrency);
             var translateTasks = new List<Task>();
 
@@ -2984,18 +3009,8 @@ public partial class MainViewModel : ObservableObject
                     // Nếu chunk này đã có bản dịch, kiểm tra xem bản dịch có bị lỗi sót chữ Hán, vỡ font, lặp câu hoặc lệch câu không
                     if (!string.IsNullOrWhiteSpace(existingTransText))
                     {
-                        bool hasMojibake = System.Text.RegularExpressions.Regex.IsMatch(existingTransText, @"[a-zA-ZÀ-ỹ]\?(?=[a-zA-ZÀ-ỹ])");
-                        bool hasExcessiveHan = meta.isTrilingual && HasExcessiveChineseCharacters(existingTransText);
-                        bool hasRepeated = HasRepeatedLines(existingTransText);
-                        bool hasLineMismatch = false;
-                        if (meta.isTrilingual)
-                        {
-                            var origLines = meta.origText.Split('\n').Where(l => !string.IsNullOrWhiteSpace(l)).ToArray();
-                            var transLines = existingTransText.Split('\n').Where(l => !string.IsNullOrWhiteSpace(l)).ToArray();
-                            hasLineMismatch = origLines.Length != transLines.Length && origLines.Length > 0;
-                        }
-
-                        if (!hasMojibake && !hasExcessiveHan && !hasRepeated && !hasLineMismatch)
+                        var existingIssue = GetTranslationIssue(existingTransText, meta.origText, meta.isTrilingual);
+                        if (existingIssue == null)
                         {
                             Interlocked.Increment(ref successCount);
                             lock (book)
@@ -3006,11 +3021,7 @@ public partial class MainViewModel : ObservableObject
                             AppendLog($"    ⏭️ Chunk {meta.chunkId} đã chuẩn ({existingTransText.Length} ký tự), bỏ qua API.");
                             return;
                         }
-                        else
-                        {
-                            string reason = hasMojibake ? "lỗi font" : (hasExcessiveHan ? "sót chữ Hán" : (hasRepeated ? "lặp câu liên tiếp" : "lệch số câu/dòng"));
-                            AppendLog($"    ⚠️ Chunk {meta.chunkId} có sẵn nhưng chưa chuẩn ({reason}) -> Dịch lại qua API...");
-                        }
+                        AppendLog($"    ⚠️ Chunk {meta.chunkId} có sẵn nhưng chưa chuẩn ({existingIssue}) -> Dịch lại qua API...");
                     }
 
                     // Ghép Hồ sơ văn chương (Book Profile)
@@ -3068,8 +3079,18 @@ public partial class MainViewModel : ObservableObject
                     var saveJson = JsonSerializer.Serialize(progObj, new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
                     await File.WriteAllTextAsync(meta.progChunkFile, saveJson, new System.Text.UTF8Encoding(false), ct);
 
-                    // QA nhanh cho chunk
+                    // QA nhanh cho chunk (script) + kiểm tra ngay bản dịch vừa nhận: nếu lỗi thì đưa vào vòng 2
+                    // thay vì coi là thành công (trước đây kết quả QA bị bỏ qua và chunk lỗi vẫn đi tiếp tới merge/EPUB).
                     await _pipeline.RunBatchQaAsync(progressDir, meta.chunkId, ct);
+                    var newIssue = GetTranslationIssue(finalTrans, meta.origText, meta.isTrilingual);
+                    if (newIssue != null)
+                    {
+                        suspectChunks[meta.chunkId] = newIssue;
+                        failedChunks.Add(meta.chunkId);
+                        AppendLog($"    ⚠️ Chunk {meta.chunkId} dịch xong nhưng chưa đạt ({newIssue}) → sẽ dịch lại ở vòng 2.", "warning");
+                        return;
+                    }
+                    suspectChunks.TryRemove(meta.chunkId, out _);
 
                     Interlocked.Increment(ref successCount);
                     lock (book)
@@ -3127,6 +3148,13 @@ public partial class MainViewModel : ObservableObject
                         semaphore.Release();
                     }
                 }
+            }
+
+            if (!suspectChunks.IsEmpty)
+            {
+                AppendLog($"  ⚠️ Sau 2 vòng vẫn còn {suspectChunks.Count} chunk chưa đạt chất lượng (giữ bản dịch hiện có để không dừng pipeline): " +
+                          string.Join("; ", suspectChunks.OrderBy(k => k.Key).Select(k => $"#{k.Key} ({k.Value})")) +
+                          ". Hãy xem lại các chunk này trước khi dùng sách.", "warning");
             }
 
             // Cập nhật lại danh sách chunk còn thiếu thực tế trên đĩa sau cả 2 vòng
@@ -3565,6 +3593,13 @@ public partial class MainViewModel : ObservableObject
                     {
                         needApiTranslate = true;
                         AppendLog($"  ⚠️ Chunk {chunkId}: Phát hiện hiện tượng AI lặp câu liên tiếp -> Sửa lại qua API...");
+                    }
+
+                    // Tầng 4b: ghi chú/phương án dịch ("Dịch:"/"Chọn:") lọt vào bản dịch
+                    if (!needApiTranslate && GetTranslationIssue(currentTrans, origText, isTrilingual) == "ghi chú dịch lọt vào bản dịch")
+                    {
+                        needApiTranslate = true;
+                        AppendLog($"  ⚠️ Chunk {chunkId}: Ghi chú/phương án dịch lọt vào bản dịch -> Sửa lại qua API...");
                     }
 
                     // Tầng 5: Kiểm tra bảo toàn thẻ Ảnh ![] (tránh AI nuốt mất ảnh minh họa)

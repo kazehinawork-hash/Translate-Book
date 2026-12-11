@@ -11,6 +11,14 @@ sys.stdout.reconfigure(encoding="utf-8")
 
 ERROR_MARKERS = ("---SKIP---", "---BACK---", "---EXIT---")
 
+import re
+
+_HAN_RE = re.compile(r"[\u3400-\u9fff]")
+# Số chữ Hán tối đa còn sót trong 1 chunk dịch (vài ký tự lẻ trong ngoặc tên riêng vẫn được bỏ qua)
+MAX_HAN_LEFT = 4
+# Ghi chú/phương án dịch lọt vào bản dịch: 'Dịch: "..." Chọn: "..."'
+_NOTE_RE = re.compile(r'(?:^|\s)(?:Dịch|Chọn|Lựa chọn|Bản dịch|Ghi chú dịch)\s*:\s*["“\']', re.IGNORECASE | re.MULTILINE)
+
 
 def check_chunk(data: dict) -> list[str]:
     errors = []
@@ -19,6 +27,11 @@ def check_chunk(data: dict) -> list[str]:
         return ["translated_text rỗng"]
     if any(marker in translated for marker in ERROR_MARKERS):
         errors.append("còn marker điều khiển Agent")
+    han_left = len(_HAN_RE.findall(translated))
+    if han_left > MAX_HAN_LEFT:
+        errors.append(f"còn {han_left} chữ Hán chưa dịch trong translated_text")
+    if _NOTE_RE.search(translated):
+        errors.append("ghi chú/phương án dịch ('Dịch:'/'Chọn:') lọt vào bản dịch")
     if data.get("mode") == "trilingual":
         originals = [line for line in (data.get("original_text") or "").splitlines() if line.strip()]
         pinyin = [line for line in (data.get("pinyin_text") or "").splitlines() if line.strip()]
