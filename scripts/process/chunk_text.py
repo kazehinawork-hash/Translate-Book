@@ -294,11 +294,18 @@ def chunk_smart(text: str, max_chars: int, min_chars: int, lang: str) -> list[di
             current_chapter = chapter
         # Split body into paragraphs
         paragraphs = tach_theo_doan(body)
+        if heading and not any(p_.strip() for p_ in paragraphs):
+            # Heading không có thân (vd "# Phần I" liền ngay "## Chương 1", hoặc "## Chương" liền "### Mục"):
+            # trước đây bị bỏ rơi → mất khỏi bản dịch. Giữ lại thành đơn vị chỉ có heading.
+            paragraphs = [heading]
+            heading_only = True
+        else:
+            heading_only = False
         first = True
         for para in paragraphs:
             if not para.strip():
                 continue
-            text = (heading + '\n\n' + para) if first and heading else para
+            text = para if heading_only else ((heading + '\n\n' + para) if first and heading else para)
             units.append({
                 'chapter': chapter,
                 'heading': heading,

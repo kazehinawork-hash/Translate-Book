@@ -190,6 +190,10 @@ def find_duplicates_in_text(
 
             raw_s1, raw_e1 = tokens[a1][1], tokens[b1 - 1][2]
             raw_s2, raw_e2 = tokens[a2][1], tokens[b2 - 1][2]
+            # Hai bản sao của cùng một khối không thể chồng lên nhau: nếu chồng thì chỉ là một đoạn
+            # tự lặp nhịp (vd câu trích dẫn tác giả "nhắc lại") bị khớp lệch với chính nó → bỏ.
+            if raw_e1 > raw_s2:
+                continue
             raw_spans.append({
                 "pos1_start": raw_s1,
                 "pos1_end": raw_e1,

@@ -105,6 +105,14 @@ def kiem_tra_mojibake(text: str) -> list[tuple[int, str, str]]:
     return ket_qua
 
 
+_XML_RAC_RE = re.compile(r"^xml\s+version\s*=", re.IGNORECASE)
+
+
+def kiem_tra_rac_xml(text: str) -> list[int]:
+    """Số dòng của rác khai báo XML ("xml version='1.0' encoding='utf-8'?") lọt vào raw.md từ extractor EPUB cũ."""
+    return [i for i, dong in enumerate(text.splitlines(), 1) if _XML_RAC_RE.match(dong.strip())]
+
+
 def kiem_tra_dong_lap(text: str, nguong: int = 3) -> list[tuple[int, str]]:
     """Phát hiện dòng lặp lại liên tiếp ≥ nguong lần."""
     ket_qua = []
@@ -237,6 +245,7 @@ def main():
     lap_ko_lien_tuc = kiem_tra_dong_lap_khong_lien_tuc(text, nguong=5)
     trong = kiem_tra_dong_trong(text)
     khoi_lap = kiem_tra_khoi_lap(text, min_chars=300)
+    rac_xml = kiem_tra_rac_xml(text)
     canh_bao_raw_cu = kiem_tra_raw_extractor_cu(args.input)
 
     if canh_bao_raw_cu:
@@ -275,6 +284,14 @@ def main():
             bao_cao.append(f"| ... | ... | (còn {len(mojibake) - 20} dòng) |")
     else:
         bao_cao.append("✅ Không phát hiện mojibake")
+    bao_cao.append("")
+
+    # Rác XML
+    bao_cao.append("## Rác khai báo XML")
+    if rac_xml:
+        bao_cao.append(f"❌ Phát hiện **{len(rac_xml)}** dòng `xml version=...` (extractor EPUB cũ) — chạy lại extract bằng bản mới. Dòng: {', '.join(map(str, rac_xml[:10]))}{'...' if len(rac_xml) > 10 else ''}")
+    else:
+        bao_cao.append("✅ Không có dòng rác XML")
     bao_cao.append("")
 
     # Dòng lặp
@@ -337,7 +354,7 @@ def main():
         bao_cao.append("")
 
     # Tổng kết
-    co_loi = bool(mojibake or lap or lap_ko_lien_tuc or khoi_lap or (encoding not in ('utf-8', 'utf-8-sig')))
+    co_loi = bool(mojibake or rac_xml or lap or lap_ko_lien_tuc or khoi_lap or (encoding not in ('utf-8', 'utf-8-sig')))
     if co_loi:
         bao_cao.append("## ❌ Tổng kết: CÓ LỖI - cần sửa trước khi dịch")
     else:
@@ -362,6 +379,7 @@ def main():
     else:
         print("\n=== TÓM TẮT ===")
         print(f"Mojibake: {len(mojibake)} chỗ")
+        print(f"Rác XML: {len(rac_xml)} dòng")
         print(f"Dòng lặp liên tiếp: {len(lap)} chỗ")
         print(f"Dòng lặp không liên tiếp: {len(lap_ko_lien_tuc)} dòng")
         print(f"Khối lặp >= 300 ký tự: {len(khoi_lap)} khối")

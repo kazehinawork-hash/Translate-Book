@@ -272,7 +272,12 @@ def test_real_dac_nhan_tam_epub_zero_missing_zero_duplicates(tmp_path):
 
     orig_raw = _ROOT / "working" / "extracted" / "dac-nhan-tam" / "raw.md"
     if orig_raw.exists():
-        assert epub_extract.verify_no_missing_sentences(orig_raw.read_text(encoding="utf-8"), clean_full) == []
+        # raw.md cũ có thể còn dòng rác "xml version=..." (lỗi extract đã sửa) → bỏ khỏi bản tham chiếu
+        ref_raw = "\n".join(
+            ln for ln in orig_raw.read_text(encoding="utf-8").splitlines()
+            if not ln.strip().lower().startswith(("xml version", "## [", "**số chương"))
+        )  # chương chỉ có rác XML nay bị bỏ → tiêu đề kỹ thuật/số chương cũng khác, không phải mất nội dung
+        assert epub_extract.verify_no_missing_sentences(ref_raw, clean_full) == []
 
     dups_full = find_duplicate_passages.find_duplicates_in_text(clean_full, min_chars=300)
     assert dups_full == [], f"Vẫn còn khối lặp >= 300 ký tự trong clean_full: {dups_full}"
@@ -293,3 +298,15 @@ def test_real_dac_nhan_tam_epub_zero_missing_zero_duplicates(tmp_path):
     ]
     for s in summary_sentences:
         assert clean_md.count(s) == 1, f"Câu mẫu '{s}' xuất hiện {clean_md.count(s)} lần"
+
+
+def test_html_to_markdown_drops_xml_declaration_doctype_and_head_title():
+    """`<?xml ...?>` không được lọt thành dòng chữ 'xml version=...' trong raw.md."""
+    html = (
+        "<?xml version='1.0' encoding='utf-8'?>\n<!DOCTYPE html><html><head><title>Tên sách</title></head>"
+        "<body><!-- ghi chú --><h1>Chương 1</h1><p>Xin chào.</p></body></html>"
+    )
+    out = epub_extract.html_to_markdown(html)
+    assert "xml version" not in out
+    assert "Tên sách" not in out
+    assert out == "# Chương 1\n\nXin chào."

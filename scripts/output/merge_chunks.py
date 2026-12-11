@@ -36,6 +36,9 @@ from _common import setup_encoding, PROJECT_ROOT
 
 TERMINAL_WIDTH = 66
 
+# Rác khai báo XML còn sót từ bản extract EPUB cũ (processing instruction bị đọc thành chữ)
+_XML_JUNK_RE = re.compile(r"^xml\s+version\s*=", re.IGNORECASE)
+
 # ─── Public API ──────────────────────────────────────────────────────────────
 
 MergeResult = dict  # {segments: list[str], merged_count: int, ...}
@@ -146,6 +149,23 @@ def merge_texts(
             orig_lines = [l for l in orig.splitlines() if l.strip()]
             pin_lines = [l for l in pin.splitlines() if l.strip()]
             trans_lines = [l for l in trans.splitlines() if l.strip()]
+
+            # Loại dòng rác khai báo XML ("xml version='1.0' encoding='utf-8'?") còn sót từ extract EPUB cũ.
+            # Lọc theo CHỈ SỐ trên cả 3 luồng để giữ nguyên căn dòng orig/pinyin/vi.
+            if any(_XML_JUNK_RE.match(l.strip()) for l in orig_lines + trans_lines):
+                def _keep(idx):
+                    return not any(
+                        _XML_JUNK_RE.match(ls[idx].strip())
+                        for ls in (orig_lines, pin_lines, trans_lines) if idx < len(ls)
+                    )
+                n_max = max(len(orig_lines), len(pin_lines), len(trans_lines))
+                keep_idx = [i for i in range(n_max) if _keep(i)]
+                orig_lines = [orig_lines[i] for i in keep_idx if i < len(orig_lines)]
+                pin_lines = [pin_lines[i] for i in keep_idx if i < len(pin_lines)]
+                trans_lines = [trans_lines[i] for i in keep_idx if i < len(trans_lines)]
+                if not trans_lines:
+                    continue
+                trans = '\n'.join(trans_lines)
 
             k_ov = 0
             if dedup_overlap and prev_trans_lines:

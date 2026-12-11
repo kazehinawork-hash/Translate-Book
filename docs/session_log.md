@@ -723,3 +723,31 @@
 
 ### Git
 - Chưa commit.
+
+
+## 2026-12-11 — lần 18: rà soát toàn bộ luồng audio (code + desktop), sửa lỗi phát hiện
+
+### Đã làm
+- Rà `audiobook_long.py`, `asr_check.py`, `manage_voice.py`, `suggest_music.py`, `build_pronunciation.py`, `pronunciation.py`, `AudioPage`/ViewModel/`AudioPlayerService` ở desktop.
+- `audiobook_long.py`: `--force --chapter` không còn xoá tiến độ các chương khác; bản ASR-retry cũng `trim_silence`; cảnh báo khi `--music-auto` mà slug không có trong `music_map.json`; log `[batch N/Total]` tăng đơn điệu (thanh tiến độ desktop); `cleanup_markdown` không còn nuốt số năm ("1945. …") và phép nhân "5 * 3" (thêm test, 84 test audio đạt).
+- `asr_check.py --fix`: sinh lại chương với đúng voice/temperature/top-k/bitrate/nhạc của sách (trước đây dùng mặc định).
+- `manage_voice.py extract`: báo lỗi rõ khi `--start` ngoài file nguồn.
+- `suggest_music.py`: không cache lỗi AI, `--preview` thật sự không ghi cache, tìm `vi.md` theo thư mục tên sách gốc.
+- Desktop: "Tạo lại chương" (trang Chất lượng) và nhãn RTF dùng `EffectiveAudioVoice`/`EffectiveAudioUseGpu` (chế độ Cơ bản trước đây dùng nhầm giọng). Build 0 lỗi, 81/81 test.
+
+- Xử lý nợ: đổi tên giọng không còn buộc tạo lại cả cuốn (`audio_metadata_changed` bỏ qua nhãn `voice` khi `ref_sha256` giống); tên giọng có dấu được bỏ dấu ("Văn Tình" → `van_tinh`). 86 test audio đạt.
+- Gốc rác "xml version=..." trong raw.md/vi.md: `epub_extract.html_to_markdown` nay bỏ `<?xml?>`/DOCTYPE/comment/`<head>`/`<title>` (`_strip_non_content_nodes`); kiểm trên 3 EPUB thật → 0 dòng rác, nội dung chương giữ nguyên. Đắc Nhân Tâm: 3 chương chỉ có rác nay bị bỏ (42→39 mục). `merge_chunks.merge_texts` cũng lọc dòng rác theo chỉ số (giữ căn dòng orig/pinyin/vi) để merge lại từ chunk cũ vẫn sạch. `find_duplicate_passages`: bỏ cặp khối chồng lên chính nó (dương tính giả). Test mới (extract, merge) + chỉnh test Đắc Nhân Tâm; 123 test chung + 86 test audio đạt.
+- `merge_sentences.py`: chỉ xoá số trang đệm số 0 ("002"), giữ số thật; tự sao lưu vào `working/tmp/merge_sentences_backup/` khi ghi đè tại chỗ.
+- `make_epub.py`: `normalize_headings_for_epub` (bỏ tiêu đề kỹ thuật `## [N] x.html` + `## Trang NNN`, bỏ khối tiêu đề/metadata đầu file, nâng cấp tiêu đề để cấp nhỏ nhất = H1) → thử EPUB thật: Rừng Na-uy trước 1 file/mục lục toàn "[n] Text/….html", sau 15 file/16 mục chương thật; các sách khác 0 mục kỹ thuật. Tự nhúng font Noto Serif SC khi có chữ Hán (`--embed-font`), bỏ cờ pandoc deprecated. Audio cũng bỏ heading "Trang NNN". 128 test chung + 87 test audio đạt.
+- `post_extract_qc.py`: thêm mục "Rác khai báo XML" (tính là lỗi) để raw.md của extractor cũ bị đánh dấu rõ. Đã kiểm app gọi `make_epub.py` (không truyền `--output`, tự di chuyển EPUB ra gốc thư mục sách) → tương thích với các thay đổi; nút `MakeEpubAsync` trong MainViewModel.cs truyền slug thay vì đường dẫn md nhưng không gắn vào XAML (mã chết).
+- `chunk_text.py` (chunk_smart): heading không có thân (vd "# Phần I" liền "## Chương 1", "## PART 1") trước đây bị BỎ RƠI khỏi chunk → mất khỏi bản dịch. Đo trên 18 raw.md thật: bản cũ mất 23 heading (Đắc Nhân Tâm, Bàn có năm chỗ ngồi, BIM handbook, 5 sách ZH…), bản mới 0. Sách đã dịch từ chunk cũ có thể thiếu các heading này.
+- `manage_input.py`: trước đây chỉ duyệt file ở gốc input/ nên sách đã vào da-dich/ không bao giờ sang da-audio/ khi có audio (Babylon, Rừng Na-uy vẫn nằm da-dich dù đã có MP3). Nay duyệt cả 3 thư mục con, khớp chính xác theo `source_file` trong metadata.json, so tên không dấu, và không đẩy file không nhận diện được về chua-lam. `--check` đề xuất chuyển 5 file sang da-audio (chưa chạy chuyển thật). Thêm test. 132 test chung + 87 audio đạt.
+
+### Còn dở
+- `metadata.json` của một số sách lệch thực tế (`has_audio` False dù có 12 MP3 ở Rừng Na-uy; True dù mới 3 MP3 ở "Những ngày đêm trong hào môn"): dùng `asr_check.py --fix-metadata`.
+- EPUB đã tạo của các sách cũ vẫn theo cấu trúc cũ (mục lục kỹ thuật, chưa nhúng font): cần chạy lại `make_epub.py` nếu muốn dùng bản mới.
+- `suggest_music.py` chưa ghi vào `music_map.json`; ngoài ra 27 bài trong `core/music/` đều là lofi đặt tên số, không có nhãn tâm trạng → chọn nhạc theo nội dung hầu như không có ý nghĩa nếu chưa phân loại bài.
+- 8 sách ZH cũ còn dòng XML trong vi.md: người dùng tự bấm chạy lại.
+
+### Git
+- Chưa commit (audiobook_long, asr_check, manage_voice, suggest_music, test_pause_and_chunking, MainViewModel.cs, MainViewModel.Quality.cs, docs).

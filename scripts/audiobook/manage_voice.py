@@ -228,7 +228,10 @@ def enroll_or_load_voice(
 
 def _sanitize_name(name: str) -> str:
     """Chname thành identifier an toàn: lowercase, bỏ ký tự đặc biệt."""
-    name = name.lower().strip()
+    import unicodedata
+    name = name.lower().strip().replace("đ", "d")
+    # Bỏ dấu tiếng Việt: "Văn Tình" → "van_tinh" (thay vì "v_n_t_nh")
+    name = "".join(c for c in unicodedata.normalize("NFD", name) if unicodedata.category(c) != "Mn")
     name = re.sub(r"[^a-z0-9_-]", "_", name)
     name = re.sub(r"_+", "_", name).strip("_")
     return name
@@ -542,6 +545,9 @@ def extract_voice(name: str, source: str, start: float, duration: float,
         # Extract segment
         start_sample = int(start * sr)
         end_sample = int((start + duration) * sr)
+        if start < 0 or start_sample >= len(data):
+            raise ValueError(
+                f"--start {start:.1f}s nằm ngoài file nguồn (dài {len(data) / sr:.1f}s) — chọn mốc bắt đầu nhỏ hơn.")
         if end_sample > len(data):
             end_sample = len(data)
             duration = (end_sample - start_sample) / sr

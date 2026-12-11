@@ -332,3 +332,13 @@ class TestChunkMetadata:
             for i in range(1, len(chunks)):
                 assert len(chunks[i]['prev_context']) > 0
                 assert len(chunks[i - 1]['next_context']) > 0
+
+
+def test_chunk_smart_keeps_headings_without_body():
+    """Heading không có thân (Phần I liền Chương 1; Chương liền Mục) không được bị bỏ rơi."""
+    sys.path.insert(0, 'scripts/process')
+    import chunk_text as ct
+    t = "# Part I\n\n## Chapter 1\n\nBody one is here.\n\n## Chapter 2\n\n### Section\n\nBody two.\n"
+    joined = "\n".join(c['text'] for c in ct.chunk_smart(t, 3000, 1500, 'en'))
+    for h in ("# Part I", "## Chapter 1", "## Chapter 2", "### Section"):
+        assert h in joined

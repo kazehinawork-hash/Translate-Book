@@ -2334,6 +2334,27 @@ def scan_book(
             "--asr-check",
             "--asr-cer-max", str(cer_max),
         ]
+        # Dùng lại đúng tham số lúc tạo sách (nếu có) để chương tạo lại đồng nhất với phần còn lại
+        try:
+            pj = os.path.join(PROJECT_ROOT, "working", "progress_audio", f"{resolved_slug}.json")
+            meta = (json.load(open(pj, "r", encoding="utf-8")).get("audio_metadata") or {}) if os.path.exists(pj) else {}
+        except Exception:
+            meta = {}
+        if meta.get("voice"):
+            cmd += ["--voice", str(meta["voice"])]
+        for key, flag in (("temperature", "--temperature"), ("top_k", "--top-k"),
+                          ("repetition_penalty", "--repetition-penalty"), ("top_p", "--top-p"),
+                          ("bitrate", "--bitrate")):
+            if meta.get(key) is not None:
+                cmd += [flag, str(meta[key])]
+        try:
+            mm = os.path.join(PROJECT_ROOT, "working", "progress_audio", "music_map.json")
+            if os.path.exists(mm) and resolved_slug in json.load(open(mm, "r", encoding="utf-8")):
+                cmd += ["--music-auto"]
+                if meta.get("music_volume") is not None:
+                    cmd += ["--music-volume", str(meta["music_volume"])]
+        except Exception:
+            pass
         if gpu:
             cmd.append("--gpu")
         subprocess.run(cmd, check=False)

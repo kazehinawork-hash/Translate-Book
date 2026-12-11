@@ -101,7 +101,7 @@ def call_deepseek(api_key, model, base, system, user):
     return data["choices"][0]["message"]["content"]
 
 
-def suggest_chapter(api_key, model, base, chapter_num, text, music_list, cache_key):
+def suggest_chapter(api_key, model, base, chapter_num, text, music_list, cache_key, write_cache=True):
     """Gợi ý nhạc cho 1 chapter (có cache)."""
     # Kiểm tra cache
     cache = {}
@@ -136,12 +136,14 @@ def suggest_chapter(api_key, model, base, chapter_num, text, music_list, cache_k
         if data.get("suggest") not in music_list:
             data["suggest"] = None
     except Exception as e:
-        data = {"mood": "trung tính", "energy": 0.5, "suggest": None, "reason": f"Lỗi AI: {e}"}
+        # Lỗi mạng/AI: KHÔNG ghi cache để lần sau còn thử lại (trước đây lỗi bị cache vĩnh viễn)
+        return {"mood": "trung tính", "energy": 0.5, "suggest": None, "reason": f"Lỗi AI: {e}"}
 
-    # Cache
-    cache[cache_key] = data
-    os.makedirs(os.path.dirname(CACHE_FILE), exist_ok=True)
-    json.dump(cache, open(CACHE_FILE, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+    # Cache (bỏ qua khi --preview)
+    if write_cache:
+        cache[cache_key] = data
+        os.makedirs(os.path.dirname(CACHE_FILE), exist_ok=True)
+        json.dump(cache, open(CACHE_FILE, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
     return data
 
 
@@ -154,6 +156,14 @@ def main():
     args = parser.parse_args()
 
     vi_md = os.path.join(PROJECT_ROOT, "output", "books", args.slug, "final", "vi.md")
+    if not os.path.exists(vi_md):
+        # Thư mục output đặt theo tên sách gốc (không phải slug): dùng bộ dò của audiobook_long
+        try:
+            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+            from audiobook_long import find_vi_md
+            vi_md = find_vi_md(args.slug)[0] or vi_md
+        except Exception:
+            pass
     if not os.path.exists(vi_md):
         print(f"❌ Không tìm thấy {vi_md}")
         return
@@ -173,12 +183,8 @@ def main():
         json.dumps({"slug": args.slug, "ch": args.chapter, "music": music_list}, sort_keys=True,
                    ensure_ascii=False).encode()).hexdigest()
 
-    if args.preview:
-        # preview: không cache
-        cache = {}
-        result = suggest_chapter(api_key, model, base, args.chapter, text, music_list, cache_key)
-    else:
-        result = suggest_chapter(api_key, model, base, args.chapter, text, music_list, cache_key)
+    result = suggest_chapter(api_key, model, base, args.chapter, text, music_list, cache_key,
+                             write_cache=not args.preview)
 
     print(f"Chương {args.chapter}: mood={result.get('mood')} | energy={result.get('energy')} | "
           f"suggest={result.get('suggest')} | ({result.get('reason','')})")

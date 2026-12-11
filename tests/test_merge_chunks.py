@@ -136,3 +136,19 @@ class TestPostMergeDuplicateWarning:
         assert "CẢNH BÁO LẶP VĂN BẢN SAU MERGE" in out
         assert "find_duplicate_passages.py --book test-book" in out
         assert merged.count(para) == 2
+
+
+def test_merge_texts_drops_xml_junk_lines_keeping_alignment():
+    import merge_chunks as mc
+    chunk = {
+        "chunk_id": 0, "total_chunks": 1, "chapter": "c",
+        "original_text": "xml version='1.0' encoding='utf-8'?\n\n你好。\n\n再见。",
+        "pinyin_text": "xml version='1.0' encoding='utf-8'?\n\nnǐ hǎo.\n\nzàijiàn.",
+        "translated_text": "xml version='1.0' encoding='utf-8'?\n\nXin chào.\n\nTạm biệt.",
+    }
+    for fmt in ("bilingual", "trilingual"):
+        res = mc.merge_texts(1, {0: chunk}, fmt, False, False)
+        assert "xml version" not in res["merged"]
+        assert "Xin chào." in res["merged"] and "Tạm biệt." in res["merged"]
+    tri = mc.merge_texts(1, {0: chunk}, "trilingual", False, False)["merged"]
+    assert tri.count('class="tri-block"') == 2

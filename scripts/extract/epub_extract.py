@@ -577,6 +577,19 @@ def strip_duplicate_html_blocks(
     return str(soup), warnings, next_hist, recent_blocks[-40:]
 
 
+def _strip_non_content_nodes(soup: BeautifulSoup) -> None:
+    """Xoá phần không phải nội dung: khai báo ``<?xml ...?>``, DOCTYPE, comment, <head>/<title>.
+
+    html.parser coi ``<?xml version='1.0' encoding='utf-8'?>`` là processing instruction và
+    markdownify in nó ra thành dòng chữ "xml version=..." trong raw.md (rồi lọt vào bản dịch/audio).
+    """
+    from bs4.element import Comment, Declaration, Doctype, ProcessingInstruction, CData
+    for node in soup.find_all(string=lambda t: isinstance(t, (ProcessingInstruction, Doctype, Declaration, Comment, CData))):
+        node.extract()
+    for tag in soup.find_all(['head', 'title']):
+        tag.decompose()
+
+
 def html_to_markdown(html_content: str) -> str:
     """Convert HTML sang Markdown bằng markdownify (giữ heading, list, table)."""
     if not HAS_MARKDOWNIFY:
@@ -589,6 +602,7 @@ def html_to_markdown(html_content: str) -> str:
     # Bỏ các thẻ không cần nội dung
     for tag in soup.find_all(SKIP_TAGS):
         tag.decompose()
+    _strip_non_content_nodes(soup)
 
     # markdownify xử lý heading, list, table, bold/italic, blockquote chuẩn xác
     text = md_convert(

@@ -371,7 +371,7 @@ public partial class MainViewModel
                 merge: false,
                 force: true,
                 chapters: chapter.Chapter.ToString(CultureInfo.InvariantCulture),
-                useGpu: AudioUseGpu,
+                useGpu: EffectiveAudioUseGpu,
                 batchSize: AudioBatchSize,
                 musicAuto: AudioMusicAuto,
                 musicVolume: AudioMusicVolume,
@@ -383,7 +383,7 @@ public partial class MainViewModel
                 refDenoise: AudioRefDenoise,
                 modelDir: IsModelDirSupported ? AudioModelDir : null,
                 outDir: AudioOutDir,
-                voice: SelectedVoice,
+                voice: EffectiveAudioVoice,
                 ct: ct);
 
             AppendLog(ok
