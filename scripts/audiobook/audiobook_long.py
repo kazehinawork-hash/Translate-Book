@@ -614,14 +614,15 @@ def cleanup_markdown(text: str) -> str:
     import html
     text = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", text)     # ảnh (trước link!)
     text = re.sub(r"\*\*(.*?)\*\*", r"\1", text)          # **bold**
-    text = re.sub(r"(?<!\*)\*(?!\*)(.*?)\*(?!\*)", r"\1", text)  # *italic*
+    # *italic* (dấu * phải dính chữ: "5 * 3 = 15" là phép nhân, không phải in nghiêng)
+    text = re.sub(r"(?<!\*)\*(?=\S)(?!\*)([^*\n]*?\S)\*(?!\*)", r"\1", text)
     text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)  # [text](url) → text
     text = re.sub(r"\[\^?\d+\]", "", text)                # footnote [1], [^1]
     text = re.sub(r"`([^`]*)`", r"\1", text)              # inline code → text
     text = re.sub(r"^>\s?", "", text)                     # blockquote >
     text = re.sub(r"\\\s*$", "", text)                    # soft line break \
     text = re.sub(r"^\s*[-*+]\s+", "", text)              # bullet list
-    text = re.sub(r"^\s*\d+[.)]\s+", "", text)            # numbered list
+    text = re.sub(r"^\s*\d{1,2}[.)]\s+", "", text)         # numbered list (1–2 chữ số; "1945. ..." là năm, giữ lại)
     text = re.sub(r"^\s*\|.*\|\s*$", "", text)            # dòng bảng
     text = re.sub(r"[|]", "", text)                       # pipe rác còn sót
     # Full-width punctuation → ASCII (tránh TTS đọc ký tự Trung/Nhật)
@@ -842,6 +843,9 @@ def extract_chapter_text(lines: list, start: int, end: int, include_title: bool 
             heading = re.sub(r"^\(\d+\)\s*", "", heading)  # bỏ (01) prefix
             # Bỏ qua EPUB item markers: ## [1] titlepage.xhtml, ## [2] text/...
             if re.match(r"^\[\d+\]\s+", heading):
+                continue
+            # Đánh dấu số trang của sách OCR ("## Trang 007") → không đọc thành tiếng
+            if re.match(r"^Trang\s+\d{1,4}$", heading, re.I):
                 continue
             if include_title and heading and len(heading) > 2:
                 # Thêm "Chương" trước số thứ tự: "1. Title" → "Chương 1: Title"
@@ -1512,6 +1516,9 @@ def generate_chapter_audio(tts, voice_name, chunks, chapter_num, temperature=0.7
     if use_batch and len(to_gen) > 1:
         # Xếp theo độ dài: nhóm batch có độ dài gần nhau → ít padding, nhanh hơn (~35%).
         pending_batch = sorted(to_gen, key=lambda it: len(it[1]))
+        # Batch xếp theo độ dài nên chỉ số đoạn nhảy lung tung: log dùng bộ đếm đã xong
+        # (cache + vừa sinh) để thanh tiến độ trên giao diện luôn tăng dần.
+        done_count = sum(1 for a in raw_audio if a is not None)
         for g in range(0, len(pending_batch), batch_size):
             group = pending_batch[g:g + batch_size]
             texts = [c for _, c in group]
@@ -1549,7 +1556,8 @@ def generate_chapter_audio(tts, voice_name, chunks, chapter_num, temperature=0.7
             for idx, audio in zip(g_idxs, wavs):
                 audio = audio.squeeze()
                 dur = len(audio) / SAMPLE_RATE
-                print(f"      [batch {idx+1:3d}/{len(chunks)}] {dur:.1f}s | \"{chunks[idx][0][:40]}...\"")
+                done_count += 1
+                print(f"      [batch {done_count:3d}/{len(chunks)}] {dur:.1f}s | \"{chunks[idx][0][:40]}...\"")
                 if chunk_dir:
                     _save_audio_cache(
                         os.path.join(chunk_dir, f"{idx:04d}.wav"), audio,
@@ -1652,6 +1660,7 @@ def generate_chapter_audio(tts, voice_name, chunks, chapter_num, temperature=0.7
                         print(f"         ⚠️ retry {r} lỗi: {e}")
                         continue
                     total_gen_time += time.time() - t_r
+                    cand = trim_silence(cand)  # cùng chuẩn cắt lặng như các đoạn còn lại
                     attempts += 1
                     cand_qa = _evaluate_chunk_qa(
                         cand, chunk_text, ref_emb, tts, asr_obj,
@@ -1927,6 +1936,23 @@ def audio_progress_metadata(voice: str, temperature: float, top_k: int,
         "vieneu_version": ver,
         "phoneme_dict": phoneme_dict or {},
     }
+
+
+def audio_metadata_changed(old: dict, new: dict) -> bool:
+    """So sánh metadata audio; tên giọng chỉ là nhãn → bỏ qua khi ref_sha256 (WAV mẫu) giống hệt.
+
+    Nhờ vậy đổi tên giọng (hoặc dùng `active` trỏ cùng WAV) không buộc tạo lại cả cuốn.
+    """
+    if old == new:
+        return False
+    if not isinstance(old, dict) or not isinstance(new, dict):
+        return True
+    o_sha, n_sha = old.get("ref_sha256"), new.get("ref_sha256")
+    if o_sha and o_sha == n_sha:
+        o2 = {k: v for k, v in old.items() if k != "voice"}
+        n2 = {k: v for k, v in new.items() if k != "voice"}
+        return o2 != n2
+    return True
 
 
 def reconcile_existing_outputs(slug: str) -> list:
@@ -2367,12 +2393,21 @@ def main():
         selected = not_done
         print(f"   Remaining: {[ch['num'] for ch in selected]}")
     elif args.force:
-        print("🔄 Force mode — regenerating all chapters")
-        progress = {"slug": slug, "completed_chapters": [], "total_gen_time": 0, "total_audio_time": 0}
-        completed = set()
-        chunks_root = _chunks_root(slug)
-        if os.path.isdir(chunks_root):
-            shutil.rmtree(chunks_root, ignore_errors=True)
+        sel_nums = {ch["num"] for ch in selected}
+        if len(sel_nums) >= len(chapters):
+            print("🔄 Force mode — regenerating all chapters")
+            progress = {"slug": slug, "completed_chapters": [], "total_gen_time": 0, "total_audio_time": 0}
+            completed = set()
+            chunks_root = _chunks_root(slug)
+            if os.path.isdir(chunks_root):
+                shutil.rmtree(chunks_root, ignore_errors=True)
+        else:
+            # Chỉ tạo lại các chương được chọn: giữ nguyên tiến độ các chương khác
+            print(f"🔄 Force mode — regenerating chapters {sorted(sel_nums)} (giữ tiến độ các chương khác)")
+            completed -= sel_nums
+            progress["completed_chapters"] = sorted(completed)
+            for n in sel_nums:
+                shutil.rmtree(_chapter_chunk_dir(slug, n), ignore_errors=True)
 
     # 4. Load TTS
     print("\n🎙️ Loading VieNeu-TTS v3 Turbo...")
@@ -2409,7 +2444,7 @@ def main():
         ref_denoise=ref_denoise, ref_sha256=ref_sha256,
         phoneme_dict=phoneme_dict)
     old_metadata = progress.get("audio_metadata")
-    metadata_changed = bool(completed and old_metadata != current_metadata)
+    metadata_changed = bool(completed and audio_metadata_changed(old_metadata, current_metadata))
     if metadata_changed:
         print("⚠️  Tham số/voice đã đổi; tạo lại các chapter đã hoàn tất.")
         completed = set()
@@ -2433,6 +2468,7 @@ def main():
     audio_this_run = 0
     start_time = time.time()
     chapters_done_this_run = 0
+    music_warned = False
 
     for ch in selected:
         num = ch["num"]
@@ -2509,6 +2545,10 @@ def main():
                 avail = list_music_files()
                 if avail:
                     music_name = avail[(num - 1) % len(avail)]
+                    if not music_warned:
+                        print(f"   ⚠️  music_map.json chưa có sách '{slug}' — --music-auto chỉ XOAY ĐỀU "
+                              f"{len(avail)} bài (không chọn theo nội dung). Cần agent ghi bản đồ nhạc nếu muốn chọn theo cảm xúc.")
+                        music_warned = True
             if music_name:
                 music_path = os.path.join(MUSIC_DIR, music_name)
                 audio, used = mix_music_bed(audio, music_path, volume=music_volume,

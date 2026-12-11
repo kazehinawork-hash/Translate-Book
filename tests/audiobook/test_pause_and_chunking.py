@@ -187,3 +187,34 @@ def test_extract_chapter_text_skips_xml_junk():
     joined = " ".join(p[0] if isinstance(p, tuple) else str(p) for p in paras)
     assert "xml version" not in joined
     assert "nội dung thật" in joined.lower()
+
+
+def test_cleanup_markdown_keeps_year_and_multiplication():
+    assert ab.cleanup_markdown("1945. Chiến tranh kết thúc.") == "1945. Chiến tranh kết thúc."
+    assert ab.cleanup_markdown("2. Hãy làm ngay.") == "Hãy làm ngay."          # danh sách số vẫn bỏ
+    assert ab.cleanup_markdown("Giá 5 * 3 = 15 và 2 * 4 = 8.") == "Giá 5 * 3 = 15 và 2 * 4 = 8."
+    assert ab.cleanup_markdown("Đây là *nhấn mạnh* nhé") == "Đây là nhấn mạnh nhé"
+
+
+def test_audio_metadata_changed_ignores_voice_label_when_ref_same():
+    base = ab.audio_progress_metadata("old_name", 0.3, 10, "128k", "fp", ref_sha256="abc", vieneu_version="3.8.7")
+    renamed = ab.audio_progress_metadata("new_name", 0.3, 10, "128k", "fp", ref_sha256="abc", vieneu_version="3.8.7")
+    other_ref = ab.audio_progress_metadata("new_name", 0.3, 10, "128k", "fp", ref_sha256="xyz", vieneu_version="3.8.7")
+    other_temp = ab.audio_progress_metadata("new_name", 0.5, 10, "128k", "fp", ref_sha256="abc", vieneu_version="3.8.7")
+    assert not ab.audio_metadata_changed(base, renamed)
+    assert ab.audio_metadata_changed(base, other_ref)
+    assert ab.audio_metadata_changed(base, other_temp)
+
+
+def test_sanitize_voice_name_strips_vietnamese_diacritics():
+    import manage_voice as mv
+    assert mv._sanitize_name("Văn Tình") == "van_tinh"
+    assert mv._sanitize_name("Đắc Nhân Tâm v2") == "dac_nhan_tam_v2"
+
+
+def test_extract_chapter_text_skips_ocr_page_marker_headings():
+    lines = ["# Chương 1", "", "Nội dung thật ở đây.", "", "## Trang 007", "", "Đoạn tiếp theo của sách."]
+    paras = ab.extract_chapter_text(lines, 0, len(lines))
+    joined = " ".join(p[0] for p in paras).lower()
+    assert "trang" not in joined and "007" not in joined
+    assert "nội dung thật" in joined and "đoạn tiếp theo" in joined

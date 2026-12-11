@@ -46,8 +46,19 @@ MANUAL_MAP = [
 ]
 
 
-def slug_from_file(fname: str, known: dict) -> str | None:
+def _latin_key(text: str) -> str:
+    """Bỏ dấu tiếng Việt + ký tự lạ → chuỗi a-z0-9 (so khớp slug với tên file có/không dấu)."""
+    import unicodedata
+    t = text.lower().replace("đ", "d")
+    t = "".join(c for c in unicodedata.normalize("NFD", t) if unicodedata.category(c) != "Mn")
+    return re.sub(r"[^a-z0-9]", "", t)
+
+
+def slug_from_file(fname: str, known: dict, by_source: dict | None = None) -> str | None:
     """Map tên file input -> slug (ưu tiên map thủ công, rồi khớp chữ Latin)."""
+    # -1. Khớp CHÍNH XÁC theo `source_file` trong metadata.json của output (đáng tin nhất)
+    if by_source and fname in by_source:
+        return by_source[fname]
     # 0. File có số tập (" 2.", " 3."...) không khớp với sách gốc — coi như chưa làm
     if re.search(r"\s\d+\.(pdf|epub|azw3)$", fname, re.IGNORECASE):
         return None
@@ -56,10 +67,10 @@ def slug_from_file(fname: str, known: dict) -> str | None:
         if key in fname and slug in known:
             return slug
     # 2. Khớp slug theo chữ Latin trong tên file
-    fname_lower = fname.lower()
+    fname_key = _latin_key(fname)
     for slug in known:
-        slug_latin = re.sub(r"[^a-z0-9]", "", slug)
-        if slug_latin and slug_latin in re.sub(r"[^a-z0-9]", "", fname_lower):
+        slug_latin = _latin_key(slug)
+        if slug_latin and slug_latin in fname_key:
             return slug
     return None
 
@@ -70,6 +81,7 @@ def main() -> None:
     # 1. Thu thập trạng thái từ output/books/
     #    Thư mục đặt tên theo tên sách gốc; metadata.json ghi {'slug': ...}
     states = {}  # slug -> 'audio' | 'dich' | 'none'
+    by_source = {}  # tên file input (metadata.source_file) -> slug
     if BOOKS.is_dir():
         for d in BOOKS.iterdir():
             if not d.is_dir():
@@ -77,12 +89,17 @@ def main() -> None:
             # slug gốc: từ metadata.json nếu có, fallback tên thư mục
             slug = d.name
             meta = d / "metadata.json"
+            src_file = ""
             if meta.exists():
                 try:
                     import json as _json
-                    slug = _json.loads(meta.read_text(encoding="utf-8")).get("slug") or slug
+                    _m = _json.loads(meta.read_text(encoding="utf-8"))
+                    slug = _m.get("slug") or slug
+                    src_file = _m.get("source_file") or ""
                 except Exception:
                     pass
+            if src_file:
+                by_source[src_file] = slug
             has_final = (d / "final" / "vi.md").exists() or (d / "final" / "tamngu.md").exists()
             audio_dir = d / "audiobook"
             has_audio = audio_dir.is_dir() and any(audio_dir.glob("*.mp3"))
@@ -98,12 +115,21 @@ def main() -> None:
         sub.mkdir(exist_ok=True)
 
     moved = {"chua-lam": [], "da-dich": [], "da-audio": []}
-    for f in sorted(INPUT.iterdir()):
-        if not f.is_file() or f.name in ("README.md",):
+    # Duyệt cả file ở gốc input/ lẫn trong 3 thư mục con — trước đây chỉ duyệt gốc nên file đã nằm
+    # trong da-dich/ không bao giờ được chuyển sang da-audio/ sau khi tạo audio.
+    candidates = [f for f in sorted(INPUT.iterdir()) if f.is_file()]
+    for sub in SUBDIRS.values():
+        candidates += [f for f in sorted(sub.iterdir()) if f.is_file()]
+    for f in candidates:
+        if f.name in ("README.md",):
             continue
-        slug = slug_from_file(f.name, states)
+        slug = slug_from_file(f.name, states, by_source)
         if slug and slug in states:
             target = "da-audio" if states[slug] == "audio" else "da-dich" if states[slug] == "dich" else "chua-lam"
+        elif f.parent in SUBDIRS.values():
+            # File đã nằm trong thư mục con mà không nhận diện được sách → giữ nguyên chỗ cũ, không đẩy về chua-lam
+            moved[f.parent.name].append(f.name)
+            continue
         else:
             target = "chua-lam"
         dest = SUBDIRS[target] / f.name

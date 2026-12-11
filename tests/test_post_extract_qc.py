@@ -108,3 +108,10 @@ def test_legacy_raw_no_warning_when_dedup_recorded_or_recent(tmp_path):
     new_ts = datetime(2026, 12, 8, 9, 0, 0).timestamp()
     os.utime(raw, (new_ts, new_ts))
     assert kiem_tra_raw_extractor_cu(raw) is None
+
+
+def test_kiem_tra_rac_xml_detects_declaration_lines():
+    import post_extract_qc as qc
+    text = "# T\n\nxml version='1.0' encoding='utf-8'?\n\nNội dung.\n\nXML VERSION = \"1.0\"?\n"
+    assert qc.kiem_tra_rac_xml(text) == [3, 7]
+    assert qc.kiem_tra_rac_xml("Bình thường.\nXml là một ngôn ngữ.") == []

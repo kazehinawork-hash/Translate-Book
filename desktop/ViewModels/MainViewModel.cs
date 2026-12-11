@@ -2197,7 +2197,7 @@ public partial class MainViewModel : ObservableObject
             if (!string.IsNullOrWhiteSpace(parsed.Rtf))
             {
                 activeAudioBook.BusyDetailText = $"Tốc độ GPU RTX: RTF {parsed.Rtf}";
-                if (AudioUseGpu)
+                if (EffectiveAudioUseGpu)
                     GpuPerformanceText = $"RTF {parsed.Rtf} (GPU)";
             }
         }

@@ -211,8 +211,12 @@ public partial class MainViewModel
             if (ok)
             {
                 // Tên thật sau khi script chuẩn hoá (chữ thường, bỏ ký tự đặc biệt)
+                // Giống manage_voice._sanitize_name: bỏ dấu tiếng Việt trước khi thay ký tự lạ
+                var folded = new string(newName.ToLowerInvariant().Replace('đ', 'd').Normalize(System.Text.NormalizationForm.FormD)
+                    .Where(c => System.Globalization.CharUnicodeInfo.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.NonSpacingMark)
+                    .ToArray());
                 var finalName = System.Text.RegularExpressions.Regex.Replace(
-                    System.Text.RegularExpressions.Regex.Replace(newName.ToLowerInvariant(), "[^a-z0-9_-]", "_"), "_+", "_").Trim('_');
+                    System.Text.RegularExpressions.Regex.Replace(folded, "[^a-z0-9_-]", "_"), "_+", "_").Trim('_');
                 IsRenamingVoice = false;
                 SelectedVoice = "";
                 await LoadVoicesAsync();
